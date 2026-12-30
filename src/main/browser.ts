@@ -60,6 +60,7 @@ export class BrowserController {
   assistant: AssistantController;
   micActive = false;
   findOpen = false;
+  chromePanelOpen = false;
   zoom = 1;
   material: 'acrylic' | 'mica' | 'fallback' = 'fallback';
   overlayWaiters = new Map<string, (value: string) => void>();
@@ -223,8 +224,8 @@ export class BrowserController {
     const h = Math.max(160, height - y - INSET);
     for (const tab of this.tabs) {
       const active = tab.id === this.activeTabId;
-      const isNewTab = tab.url.startsWith('cordoval://newtab');
-      tab.view.setVisible(active && !isNewTab && !this.overlayVisible());
+      const isNewTab = tab.url.startsWith('cordoval://newtab') || tab.url.includes('newtab.html');
+      tab.view.setVisible(active && !isNewTab && !this.chromePanelOpen && !this.overlayVisible());
       if (active) tab.view.setBounds({ x, y, width: w, height: h });
     }
     if (this.overlay && this.overlayVisible()) {
@@ -346,14 +347,17 @@ export class BrowserController {
     });
     contents.on('did-stop-loading', () => {
       tab.loading = false;
-      tab.url = contents.getURL();
+      const loaded = contents.getURL();
+      tab.url = loaded.includes('newtab.html') ? 'cordoval://newtab/' : loaded;
       tab.title = contents.getTitle() || tab.title;
       this.publish();
       void this.checkSignInBlock(tab);
     });
     contents.on('did-navigate', (_e, url) => {
-      tab.url = url;
-      addHistory({ id: randomUUID(), title: contents.getTitle() || url, url, visitedAt: Date.now() });
+      tab.url = url.includes('newtab.html') ? 'cordoval://newtab/' : url;
+      if (!tab.url.startsWith('cordoval://')) {
+        addHistory({ id: randomUUID(), title: contents.getTitle() || url, url: tab.url, visitedAt: Date.now() });
+      }
       this.publish();
     });
     contents.on('did-navigate-in-page', (_e, url) => {

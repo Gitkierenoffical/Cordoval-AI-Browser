@@ -28,13 +28,15 @@ function render(next: any): void {
   applyTheme(next.settings.appearance);
   renderTabs();
   const active = next.tabs.find((tab: any) => tab.id === next.activeTabId);
-  ($('address') as HTMLInputElement).value = active?.url === 'cordoval://newtab/' ? '' : active?.url || '';
+  const shownUrl = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html') ? '' : active.url;
+  ($('address') as HTMLInputElement).value = shownUrl;
   ($('btn-back') as HTMLButtonElement).disabled = !active?.canGoBack;
   ($('btn-forward') as HTMLButtonElement).disabled = !active?.canGoForward;
   ($('btn-reload') as HTMLButtonElement).hidden = Boolean(active?.loading);
   ($('btn-stopnav') as HTMLButtonElement).hidden = !active?.loading;
   const newtab = $('newtab');
-  newtab.hidden = active?.url !== 'cordoval://newtab/';
+  const isNewTab = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html');
+  newtab.hidden = !isNewTab;
   $('assistant').hidden = !next.assistantOpen;
   renderAssistant();
   ($('first-use') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
@@ -109,6 +111,7 @@ function renderAssistant(): void {
 function renderPanel(): void {
   const panel = $('panel');
   panel.hidden = false;
+  void api.invoke('ui:panel', { open: true });
   if (panelMode === 'settings') {
     panel.innerHTML = `
       <h2>Settings</h2>
@@ -264,6 +267,7 @@ function fillSelect(id: string, items: { id: string; name: string }[], value: st
 function closePanel(): void {
   panelMode = null;
   $('panel').hidden = true;
+  void api.invoke('ui:panel', { open: false });
 }
 
 async function startTalk(): Promise<void> {

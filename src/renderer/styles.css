@@ -94,7 +94,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .brand { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 .window-controls { display: flex; gap: 6px; -webkit-app-region: no-drag; }
-.window-controls button { width: 36px; padding: 4px 0; }
+.window-controls button { min-width: 52px; padding: 4px 8px; }
 
 .tabstrip {
   height: 48px;
@@ -228,12 +228,12 @@ html[data-theme="dark"] .newtab {
 
 .panel {
   position: absolute;
-  right: 18px;
-  top: 150px;
-  width: min(520px, calc(100% - 36px));
-  max-height: calc(100% - 180px);
+  left: 24px;
+  right: 24px;
+  top: 156px;
+  bottom: 24px;
   overflow: auto;
-  padding: 18px;
+  padding: 22px;
   border-radius: 20px;
   z-index: 5;
 }

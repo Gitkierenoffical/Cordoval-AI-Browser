@@ -13,7 +13,7 @@ Connect your own OpenRouter key, say what you want done, and watch each step hap
 
 ## Install on Windows
 
-Download the zip or the installer from the pre-release. The build is unsigned. Windows SmartScreen may say that it protected your PC. Choose **More info**, then **Run anyway**, only if you trust the file you downloaded. Check the SHA-256 checksum in the release notes before you run it.
+Download the zip from the pre-release, unpack it, and open `Cordoval AI Browser.exe`. An installer was not produced for this beta. The build is unsigned. Windows SmartScreen may say that it protected your PC. Choose **More info**, then **Run anyway**, only if you trust the file you downloaded. Check the SHA-256 checksum in the release notes before you run it.
 
 ## First use
 

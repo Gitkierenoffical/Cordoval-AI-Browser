@@ -187,6 +187,11 @@ function registerIpc(): void {
     browser.window?.webContents.send('ui:open-settings');
     return true;
   });
+  handle('ui:panel', (_e, payload) => {
+    browser.chromePanelOpen = Boolean(payload?.open);
+    browser.layout();
+    return true;
+  }, true);
   handle('overlay:hide', () => {
     browser.hideOverlay();
     return true;
