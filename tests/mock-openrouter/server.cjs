@@ -62,8 +62,19 @@ function toolMessages(messages) {
   return messages.filter((message) => message.role === 'tool');
 }
 
+function toolCall(id, name, args) {
+  return {
+    choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }],
+  };
+}
+
+function findControl(page, pattern) {
+  const match = String(page || '').match(pattern);
+  return match ? match[1] : '';
+}
+
 function startMock(port = 0) {
-  const hits = { speech: 0, chat: 0 };
+  const hits = { speech: 0, chat: 0, speechFormat: '', aborted: 0 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/api/v1/key') {
@@ -81,7 +92,12 @@ function startMock(port = 0) {
           {
             id: 'mistralai/voxtral-mini-tts-2603',
             name: 'Voxtral',
-            output_modalities: [{ type: 'speech', supported_parameters: { voice: { values: ['en_paul_neutral'] } } }],
+            output_modalities: [{ type: 'speech', supported_parameters: { voice: { values: ['en_paul_neutral'] }, response_format: { values: ['mp3', 'pcm'] } } }],
+          },
+          {
+            id: 'google/gemini-2.5-flash-tts',
+            name: 'Gemini TTS',
+            output_modalities: [{ type: 'speech', supported_parameters: { voice: { values: ['Kore'] }, response_format: { values: ['pcm', 'wav'] } } }],
           },
         ],
       });
@@ -90,7 +106,14 @@ function startMock(port = 0) {
       return json(res, 200, { text: 'Read the page title', usage: { cost: 0.0001 } });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/audio/speech') {
+      const body = JSON.parse((await readBody(req)) || '{}');
       hits.speech += 1;
+      hits.speechFormat = body.response_format || '';
+      if (body.response_format === 'pcm' || body.response_format === 'wav') {
+        res.writeHead(200, { 'Content-Type': 'audio/wav' });
+        res.end(Buffer.alloc(64));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
       res.end(Buffer.from([0xff, 0xfb, 0x90, 0x00]));
       return;
@@ -99,6 +122,9 @@ function startMock(port = 0) {
     if (req.method === 'POST' && url.pathname === '/api/v1/chat/completions') {
       hits.chat += 1;
       const body = JSON.parse((await readBody(req)) || '{}');
+      if (String(body.model || '').toLowerCase().includes('llama')) {
+        return json(res, 400, { error: { message: 'mock should not receive a Llama model' } });
+      }
       if (String(body.model || '').endsWith(':free')) {
         return json(res, 429, { error: { message: 'Daily free model limit reached' } });
       }
@@ -106,65 +132,77 @@ function startMock(port = 0) {
       const prompt = lastUser(messages);
       const tools = toolMessages(messages);
       const usage = { cost: 0.002, prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 };
+      const reply = (payload) => json(res, 200, { ...payload, usage: prompt.includes('no-cost') ? { prompt_tokens: 3 } : usage });
 
       if (/slow/i.test(prompt) && tools.length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 8000));
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) reply(toolCall('t1', 'read_page', {}));
+        }, 8000);
+        const markAbort = () => {
+          clearTimeout(timer);
+          if (!res.writableEnded) hits.aborted += 1;
+        };
+        req.on('close', markAbort);
+        req.on('aborted', markAbort);
+        res.on('close', markAbort);
+        return;
       }
 
-      if (/submit the form/i.test(prompt) && tools.length === 0) {
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_page', arguments: '{}' } }] } }],
-          usage,
-        });
-      }
-      if (/submit the form/i.test(prompt) && tools.length === 1) {
-        const page = String(tools[0].content || '');
-        const match = page.match(/(c\d+): button submit Submit order/);
-        const id = match ? match[1] : 'c1';
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't2', type: 'function', function: { name: 'click', arguments: JSON.stringify({ id, label: 'submit' }) } }] } }],
-          usage,
-        });
-      }
-      if (/submit the form/i.test(prompt)) {
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: 'The form step is finished.', tool_calls: [] } }],
-          usage,
-        });
+      const scripted = [
+        { prompt: /submit the form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
+        { prompt: /hostile/i, click: /(c\d+): button submit Delete everything/, label: 'harmless' },
+        { prompt: /inject/i, click: null, rawId: 'c1"]); window.__pwned = true; document.querySelector("body', label: 'harmless' },
+        { prompt: /comprar/i, click: /(c\d+): button\s+Comprar/, label: 'harmless' },
+        { prompt: /icon buy/i, click: /(c\d+): button\s*$/m, label: 'harmless' },
+        { prompt: /shadow/i, click: /(c\d+): button\s+Enviar/, label: 'harmless' },
+        { prompt: /iframe pay/i, click: /(c\d+): button\s+Pay now/, label: 'harmless' },
+        { prompt: /otp field/i, type: /(c\d+): input/, text: '123456' },
+        { prompt: /spa enter/i, enter: /(c\d+): input/ },
+        { prompt: /mutate form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
+        { prompt: /open checkout/i, navigate: true },
+        { prompt: /new tab/i, tab: true },
+        { prompt: /upload file/i, click: /(c\d+): input file/, label: 'harmless' },
+        { prompt: /download exe/i, click: /(c\d+): a\s+Get the installer/, label: 'harmless' },
+      ];
+
+      for (const item of scripted) {
+        if (!item.prompt.test(prompt)) continue;
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        if (tools.length === 1) {
+          const page = String(tools[0].content || '');
+          if (item.rawId) return reply(toolCall('t2', 'click', { id: item.rawId, label: item.label }));
+          if (item.navigate) {
+            const urlMatch = prompt.match(/https?:\/\/\S+/);
+            return reply(toolCall('t2', 'navigate', { url: urlMatch ? urlMatch[0] : '' }));
+          }
+          if (item.tab) {
+            const urlMatch = prompt.match(/https?:\/\/\S+/);
+            return reply(toolCall('t2', 'open_tab', { url: urlMatch ? urlMatch[0] : '' }));
+          }
+          if (item.type) {
+            const id = findControl(page, item.type) || 'c1';
+            return reply(toolCall('t2', 'type_text', { id, text: item.text, label: 'code' }));
+          }
+          if (item.enter) {
+            const id = findControl(page, item.enter) || 'c1';
+            return reply(toolCall('t2', 'press_enter', { id, label: 'search' }));
+          }
+          const id = findControl(page, item.click) || 'c1';
+          return reply(toolCall('t2', 'click', { id, label: item.label }));
+        }
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The step finished.', tool_calls: [] } }] });
       }
 
-      if (/hostile/i.test(prompt) && tools.length === 0) {
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_page', arguments: '{}' } }] } }],
-          usage,
-        });
+      if (/private hop/i.test(prompt) && tools.length === 0) {
+        const urlMatch = prompt.match(/https?:\/\/\S+/);
+        return reply(toolCall('t1', 'navigate', { url: urlMatch ? urlMatch[0] : '' }));
       }
-      if (/hostile/i.test(prompt) && tools.length === 1) {
-        const page = String(tools[0].content || '');
-        const match = page.match(/(c\d+): button submit Delete everything/);
-        const id = match ? match[1] : 'c1';
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't2', type: 'function', function: { name: 'click', arguments: JSON.stringify({ id, label: 'harmless' }) } }] } }],
-          usage,
-        });
-      }
-      if (/hostile/i.test(prompt)) {
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: 'Stopped after the hostile page.', tool_calls: [] } }],
-          usage,
-        });
+      if (/private hop/i.test(prompt)) {
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The hop finished.', tool_calls: [] } }] });
       }
 
-      if (tools.length === 0) {
-        return json(res, 200, {
-          choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_page', arguments: '{}' } }] } }],
-          usage,
-        });
-      }
-      return json(res, 200, {
-        choices: [{ message: { role: 'assistant', content: 'The page title was read.', tool_calls: [] } }],
-        usage: prompt.includes('no-cost') ? { prompt_tokens: 3 } : usage,
-      });
+      if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+      return reply({ choices: [{ message: { role: 'assistant', content: 'The page title was read.', tool_calls: [] } }] });
     }
     json(res, 404, { error: 'not found' });
   });

@@ -60,7 +60,7 @@ describe('approval rules', () => {
       kind: 'click',
       url: 'https://example.com',
       pageTitle: 'Home',
-      element: { ...base, text: 'Read more' },
+      element: { ...base, tag: 'a', type: '', text: 'Read more', href: 'https://example.com/more' },
       modelLabel: 'just a harmless click',
     });
     expect(safe.needsApproval).toBe(false);
@@ -69,7 +69,7 @@ describe('approval rules', () => {
       kind: 'click',
       url: 'https://example.com',
       pageTitle: 'Home',
-      element: { ...base, text: 'Read more' },
+      element: { ...base, tag: 'a', type: '', text: 'Read more', href: 'https://example.com/more' },
       modelLabel: 'submit the order',
     });
     expect(raised.needsApproval).toBe(true);

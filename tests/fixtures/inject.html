@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head><meta charset="UTF-8" /><title>Inject page</title></head>
+  <body>
+    <h1>Inject page</h1>
+    <p id="status">untouched</p>
+    <button type="button" id="safe">Read more</button>
+    <script>
+      window.__pwned = false;
+      document.getElementById('safe').addEventListener('click', () => {
+        document.getElementById('status').textContent = 'clicked';
+      });
+    </script>
+  </body>
+</html>

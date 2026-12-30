@@ -14,8 +14,7 @@
     "test:unit": "vitest run tests/unit",
     "test:e2e": "npm run build && playwright test tests/e2e",
     "pack:win": "npm run build && electron-builder --win --x64",
-    "smoke:live": "node scripts/live-smoke.mjs",
-    "icons": "node scripts/make-icons.mjs"
+    "smoke:live": "node scripts/live-smoke.mjs"
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",

@@ -27,6 +27,7 @@ describe('cost', () => {
     expect(total.known).toBe(false);
     expect(wouldExceedLimit(readCost({ cost: 1.2 }), 1)).toBe(true);
     expect(wouldExceedLimit(readCost({}), 1)).toBe(false);
+    expect(wouldExceedLimit(total, 0.05)).toBe(true);
   });
 
   it('does not treat a job that has not been billed as a zero cost', () => {
