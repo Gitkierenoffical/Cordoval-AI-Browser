@@ -113,6 +113,7 @@ function renderAssistant(): void {
   $('orb-label').textContent = label;
   ($('mic-flag') as HTMLElement).hidden = !state.micActive;
   ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
+  ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
   const working = ['thinking', 'working', 'waiting'].includes(state.assistantState);
   ($('btn-stop') as HTMLElement).hidden = !working;
   const steps = $('steps');
@@ -315,7 +316,8 @@ async function fillModels(): Promise<void> {
     const chat = await api.invoke('models:chat', { query });
     const stt = await api.invoke('models:stt', { query: '' });
     const tts = await api.invoke('models:tts', { query: '' });
-    fillSelect('chat-model', chat, state.settings.chatModel);
+    const latest = await api.invoke('state:get');
+    fillSelect('chat-model', chat, latest.settings.chatModel || state.settings.chatModel);
     fillSelect('stt-model', stt, state.settings.sttModel);
     fillSelect('tts-model', tts, state.settings.ttsModel);
     const chosen = tts.find((item: any) => item.id === (document.getElementById('tts-model') as HTMLSelectElement).value) || tts[0];

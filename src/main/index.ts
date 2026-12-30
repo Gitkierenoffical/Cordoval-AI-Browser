@@ -6,7 +6,7 @@ import { buildBackup } from '../shared/logic/backup';
 import { readyMadePrompt } from './assistant';
 import { BrowserController, installAppMenu } from './browser';
 import { clearKey, saveKey } from './keystore';
-import { listChatModels, listSttModels, listTtsModels, testKey, transcribe, OpenRouterError } from './openrouter';
+import { listChatModels, listSttModels, listTtsModels, pickDefaultChatModel, testKey, transcribe, OpenRouterError } from './openrouter';
 import { assetsDir, isTestMode, userDataDir } from './paths';
 import { getSettings, loadStore, updateSettings } from './store';
 
@@ -127,7 +127,18 @@ function registerIpc(): void {
     }
   }, true);
 
-  handle('models:chat', async (_e, payload) => listChatModels(payload?.query || ''), true);
+  handle('models:chat', async (_e, payload) => {
+    const models = await listChatModels(payload?.query || '');
+    if (!getSettings().chatModel && !payload?.query) {
+      try {
+        const chosen = await pickDefaultChatModel();
+        if (chosen) updateSettings({ chatModel: chosen });
+      } catch {
+        // The list can still be shown if a default cannot be chosen.
+      }
+    }
+    return models;
+  }, true);
   handle('models:stt', async (_e, payload) => listSttModels(payload?.query || ''), true);
   handle('models:tts', async (_e, payload) => listTtsModels(payload?.query || ''), true);
 

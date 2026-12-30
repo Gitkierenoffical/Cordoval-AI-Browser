@@ -36,8 +36,8 @@ export function chooseDefaultModel(models: RawModel[]): string {
     'anthropic/claude-sonnet-5.6',
     'google/gemini-helium',
     'openai/gpt-6.3-astra',
-    'google/gemini-2.5-flash',
-    'openai/gpt-4.1-mini',
+    'google/gemini-4-neon',
+    'openai/gpt-6.2-sol',
   ];
   for (const id of preferred) {
     if (usable.some((model) => model.id === id)) return id;
