@@ -36,11 +36,12 @@ import {
 } from './store';
 import { hasStoredKey, keyStorageMode, loadKey } from './keystore';
 
-const TITLE = 42;
-const TABS = 48;
-const TOOLBAR = 56;
-const INSET = 10;
-const ASSISTANT = 380;
+const TITLE = 46;
+const TABS = 50;
+const TOOLBAR = 62;
+const FIND = 52;
+const INSET = 12;
+const ASSISTANT = 404;
 
 interface Tab {
   id: string;
@@ -61,6 +62,7 @@ export class BrowserController {
   assistant: AssistantController;
   micActive = false;
   findOpen = false;
+  findMatches = 0;
   chromePanelOpen = false;
   zoom = 1;
   material: 'acrylic' | 'mica' | 'fallback' = 'fallback';
@@ -223,7 +225,7 @@ export class BrowserController {
     const settings = getSettings();
     const assistantWidth = settings.assistantOpen ? ASSISTANT : 0;
     const x = INSET;
-    const y = TITLE + TABS + TOOLBAR;
+    const y = TITLE + TABS + TOOLBAR + (this.findOpen ? FIND : 0);
     const w = Math.max(200, width - assistantWidth - INSET * 2);
     const h = Math.max(160, height - y - INSET);
     for (const tab of this.tabs) {
@@ -233,7 +235,7 @@ export class BrowserController {
       if (active) tab.view.setBounds({ x, y, width: w, height: h });
     }
     if (this.overlay && this.overlayVisible()) {
-      this.overlay.setBounds({ x: 0, y: 0, width, height });
+      this.overlay.setBounds({ x, y, width: w, height: h });
     }
   }
 
@@ -277,7 +279,9 @@ export class BrowserController {
       this.window.contentView.addChildView(view);
     }
     this.layout();
-    view.webContents.send('overlay:show', payload);
+    const appearance = getSettings().appearance;
+    const dark = appearance === 'dark' || (appearance === 'system' && nativeTheme.shouldUseDarkColors);
+    view.webContents.send('overlay:show', { ...payload, theme: dark ? 'dark' : 'light' });
   }
 
   hideOverlay(): void {
@@ -357,8 +361,19 @@ export class BrowserController {
       this.publish();
     });
     contents.on('page-favicon-updated', (_e, favicons) => {
-      tab.favicon = favicons[0];
-      this.publish();
+      const source = favicons[0];
+      if (!source || !(source.startsWith('https:') || source.startsWith('http:'))) return;
+      void session.defaultSession
+        .fetch(source)
+        .then(async (response) => {
+          const mime = response.headers.get('content-type') || 'image/png';
+          const buffer = Buffer.from(await response.arrayBuffer());
+          tab.favicon = `data:${mime};base64,${buffer.toString('base64')}`;
+          this.publish();
+        })
+        .catch(() => {
+          // A missing icon is fine.
+        });
     });
     contents.on('did-start-loading', () => {
       tab.loading = true;
@@ -398,6 +413,9 @@ export class BrowserController {
       callback(false);
     });
     contents.setZoomFactor(this.zoom);
+    contents.on('found-in-page', (_event, result) => {
+      this.findMatches = result.matches;
+    });
   }
 
   async loadInTab(tab: Tab, url: string, userOpened: boolean): Promise<void> {
@@ -494,6 +512,10 @@ export class BrowserController {
       return;
     }
     contents.findInPage(query, { forward, findNext: true });
+  }
+
+  noteFindResult(matches: number): void {
+    this.findMatches = matches;
   }
 
   setZoom(next: number): void {

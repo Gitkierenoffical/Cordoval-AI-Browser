@@ -192,6 +192,11 @@ function registerIpc(): void {
     browser.layout();
     return true;
   }, true);
+  handle('ui:find', (_e, payload) => {
+    browser.findOpen = Boolean(payload?.open);
+    browser.layout();
+    return true;
+  }, true);
   handle('overlay:hide', () => {
     browser.hideOverlay();
     return true;
@@ -248,6 +253,9 @@ function registerIpc(): void {
       base: openRouterBase(),
       probe,
       envBase: process.env.CORDOVAL_OPENROUTER_BASE || '',
+      zoom: browser.zoom,
+      findMatches: browser.findMatches,
+      downloads: browser.downloads.map((item) => ({ filename: item.filename, state: item.state })),
     };
   }, true);
 }

@@ -23,13 +23,21 @@ function applyTheme(appearance: string): void {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
+function setOrb(el: HTMLElement, next: string, label: string): void {
+  const level = el.style.getPropertyValue('--level') || '0';
+  el.className = `orb ${next}`;
+  el.style.setProperty('--level', level);
+  el.setAttribute('aria-label', label);
+}
+
 function render(next: any): void {
   state = next;
   applyTheme(next.settings.appearance);
   renderTabs();
   const active = next.tabs.find((tab: any) => tab.id === next.activeTabId);
   const shownUrl = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html') ? '' : active.url;
-  ($('address') as HTMLInputElement).value = shownUrl;
+  const address = $('address') as HTMLInputElement;
+  if (document.activeElement !== address) address.value = shownUrl;
   ($('btn-back') as HTMLButtonElement).disabled = !active?.canGoBack;
   ($('btn-forward') as HTMLButtonElement).disabled = !active?.canGoForward;
   ($('btn-reload') as HTMLButtonElement).hidden = Boolean(active?.loading);
@@ -39,6 +47,7 @@ function render(next: any): void {
   newtab.hidden = !isNewTab;
   $('assistant').hidden = !next.assistantOpen;
   renderAssistant();
+  renderShelves();
   ($('first-use') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
   if (panelMode) renderPanel();
 }
@@ -48,13 +57,32 @@ function renderTabs(): void {
   strip.innerHTML = '';
   for (const tab of state.tabs) {
     const el = document.createElement('div');
-    el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '');
+    el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '') + (tab.loading ? ' loading' : '');
     el.setAttribute('role', 'tab');
     el.tabIndex = 0;
-    el.innerHTML = `<span></span><button type="button" aria-label="Close tab">×</button>`;
-    (el.querySelector('span') as HTMLElement).textContent = tab.title || 'New tab';
+    if (tab.favicon) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = tab.favicon;
+      el.appendChild(img);
+    } else {
+      const mark = document.createElement('span');
+      mark.className = 'tab-fallback';
+      el.appendChild(mark);
+    }
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = tab.title || 'New tab';
+    el.appendChild(title);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'tab-close';
+    close.setAttribute('aria-label', 'Close tab');
+    close.title = 'Close tab';
+    close.textContent = '×';
+    el.appendChild(close);
     el.addEventListener('click', () => api.invoke('tab:switch', { id: tab.id }));
-    el.querySelector('button')?.addEventListener('click', (event) => {
+    close.addEventListener('click', (event) => {
       event.stopPropagation();
       void api.invoke('tab:close', { id: tab.id });
     });
@@ -65,12 +93,12 @@ function renderTabs(): void {
   add.type = 'button';
   add.textContent = '+';
   add.setAttribute('aria-label', 'New tab');
+  add.title = 'New tab';
   add.addEventListener('click', () => api.invoke('tab:new', {}));
   strip.appendChild(add);
 }
 
 function renderAssistant(): void {
-  const orb = $('orb');
   const labels: Record<string, string> = {
     idle: 'Idle',
     listening: 'Listening',
@@ -79,33 +107,56 @@ function renderAssistant(): void {
     waiting: 'Waiting for approval',
     error: 'Something went wrong',
   };
-  orb.className = `orb ${state.assistantState}`;
-  orb.setAttribute('aria-label', labels[state.assistantState] || 'Idle');
-  $('orb-label').textContent = labels[state.assistantState] || 'Idle';
+  const label = labels[state.assistantState] || 'Idle';
+  setOrb($('orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
+  setOrb($('hero-orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
+  $('orb-label').textContent = label;
   ($('mic-flag') as HTMLElement).hidden = !state.micActive;
+  ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
   const working = ['thinking', 'working', 'waiting'].includes(state.assistantState);
   ($('btn-stop') as HTMLElement).hidden = !working;
   const steps = $('steps');
   steps.innerHTML = '';
-  for (const step of state.currentJob?.steps || []) {
+  const items = state.currentJob?.steps || [];
+  items.forEach((step: any, index: number) => {
     const li = document.createElement('li');
     li.textContent = step.text;
+    if (index === items.length - 1) li.className = 'current';
     steps.appendChild(li);
-  }
+  });
   const cost = state.currentJob?.cost;
-  const card = $('approval-card');
-  if (state.pendingApproval) {
-    card.hidden = false;
-    $('approval-reason').textContent = state.pendingApproval.reason;
-    $('approval-detail').textContent = `Site: ${state.pendingApproval.site}\nAction: ${state.pendingApproval.action}\nData:\n${state.pendingApproval.data}`;
-  } else {
-    card.hidden = true;
+  if (!state.currentJob) $('cost').textContent = 'No cost yet';
+  else if (cost?.known) $('cost').textContent = `Cost: $${Number(cost.usd).toFixed(cost.usd > 0 && cost.usd < 0.01 ? 6 : 4)}`;
+  else $('cost').textContent = `Cost: ${cost?.note || 'not available'}`;
+  const limit = state.settings?.stepLimit || 0;
+  $('progress').textContent = state.currentJob ? `${items.length} of ${limit} steps` : '';
+}
+
+function renderShelves(): void {
+  const recent = (state.history || []).slice(0, 6);
+  const bookmarks = (state.bookmarks || []).slice(0, 6);
+  fillShelf('recent-shelf', 'recent-list', recent);
+  fillShelf('bookmark-shelf', 'bookmark-shelf-list', bookmarks);
+}
+
+function fillShelf(sectionId: string, listId: string, items: { title: string; url: string }[]): void {
+  const section = $(sectionId);
+  const list = $(listId);
+  list.innerHTML = '';
+  section.hidden = items.length === 0;
+  const empty = document.getElementById('shelf-empty');
+  if (empty) {
+    const any = (state.history || []).length > 0 || (state.bookmarks || []).length > 0;
+    empty.hidden = any;
   }
-  $('cost').textContent = cost
-    ? cost.known
-      ? `Cost: $${Number(cost.usd).toFixed(4)}`
-      : `Cost: ${cost.note || 'not available'}`
-    : 'Cost: $0.00';
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = item.title || item.url;
+    button.title = item.url;
+    button.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
+    list.appendChild(button);
+  }
 }
 
 function renderPanel(): void {
@@ -114,42 +165,75 @@ function renderPanel(): void {
   void api.invoke('ui:panel', { open: true });
   if (panelMode === 'settings') {
     panel.innerHTML = `
-      <h2>Settings</h2>
-      <label for="key">OpenRouter key</label>
-      <input id="key" type="password" autocomplete="off" placeholder="${state.hasKey ? 'A key is saved' : 'Paste your key'}" />
-      <div class="row">
-        <button type="button" id="save-key">Save key</button>
-        <button type="button" id="test-key">Test key</button>
-        <button type="button" id="clear-key">Remove key</button>
+      <div class="settings-shell">
+        <h2>Settings</h2>
+        <section class="settings-section">
+          <h3>AI connection</h3>
+          <label class="field" for="key">OpenRouter key
+            <input id="key" type="password" autocomplete="off" placeholder="${state.hasKey ? 'A key is saved' : 'Paste your key'}" />
+          </label>
+          <div class="row">
+            <button type="button" id="save-key">Save key</button>
+            <button type="button" id="test-key">Test key</button>
+            <button type="button" id="clear-key">Remove key</button>
+          </div>
+          <p id="key-status">${state.keyStorage === 'memory' ? 'Secure encryption is not available, so the key is kept in memory for this session only.' : ''}</p>
+          <label class="field" for="model-search">Search models
+            <input id="model-search" placeholder="Search models" />
+          </label>
+          <label class="field" for="chat-model">Model
+            <select id="chat-model"></select>
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Voice</h3>
+          <label class="field" for="stt-model">Speech to text model
+            <select id="stt-model"></select>
+          </label>
+          <label class="field" for="tts-model">Spoken reply model
+            <select id="tts-model"></select>
+          </label>
+          <label class="field" for="tts-voice">Voice
+            <select id="tts-voice"></select>
+          </label>
+          <div class="switch-row">
+            <span id="spoken-label">Spoken replies</span>
+            <label class="switch">
+              <input id="spoken" type="checkbox" aria-labelledby="spoken-label" ${state.settings.spokenReplies ? 'checked' : ''}/>
+              <span></span>
+            </label>
+          </div>
+        </section>
+        <section class="settings-section">
+          <h3>Limits</h3>
+          <label class="field" for="spend">Spending limit per job (US dollars)
+            <input id="spend" type="number" min="0.01" step="0.01" value="${state.settings.spendingLimitUsd}" />
+          </label>
+          <label class="field" for="steps-limit">Step limit
+            <input id="steps-limit" type="number" min="1" step="1" value="${state.settings.stepLimit}" />
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Appearance</h3>
+          <label class="field" for="appearance">Appearance
+            <select id="appearance">
+              <option value="system">Match the system</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Data and privacy</h3>
+          <p>Backup does not include your OpenRouter key.</p>
+          <div class="row">
+            <button type="button" id="save-settings">Save settings</button>
+            <button type="button" id="backup">Backup</button>
+            <button type="button" id="load-backup">Load backup</button>
+            <button type="button" id="close-panel">Close</button>
+          </div>
+        </section>
       </div>
-      <p id="key-status">${state.keyStorage === 'memory' ? 'Secure encryption is not available, so the key is kept in memory for this session only.' : ''}</p>
-      <label for="chat-model">Model</label>
-      <input id="model-search" placeholder="Search models" />
-      <select id="chat-model"></select>
-      <label for="stt-model">Speech to text model</label>
-      <select id="stt-model"></select>
-      <label for="tts-model">Spoken reply model</label>
-      <select id="tts-model"></select>
-      <label for="tts-voice">Voice</label>
-      <select id="tts-voice"></select>
-      <label for="spend">Spending limit per job (US dollars)</label>
-      <input id="spend" type="number" min="0.01" step="0.01" value="${state.settings.spendingLimitUsd}" />
-      <label for="steps-limit">Step limit</label>
-      <input id="steps-limit" type="number" min="1" step="1" value="${state.settings.stepLimit}" />
-      <label for="appearance">Appearance</label>
-      <select id="appearance">
-        <option value="system">Match the system</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-      <label><input id="spoken" type="checkbox" ${state.settings.spokenReplies ? 'checked' : ''}/> Spoken replies</label>
-      <div class="row">
-        <button type="button" id="save-settings">Save settings</button>
-        <button type="button" id="backup">Backup</button>
-        <button type="button" id="load-backup">Load backup</button>
-        <button type="button" id="close-panel">Close</button>
-      </div>
-      <p>Backup does not include your OpenRouter key.</p>
     `;
     (document.getElementById('appearance') as HTMLSelectElement).value = state.settings.appearance;
     void fillModels();
@@ -181,34 +265,16 @@ function renderPanel(): void {
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
     document.getElementById('model-search')?.addEventListener('input', () => fillModels());
   } else if (panelMode === 'history') {
-    panel.innerHTML = `<h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list"></ol>`;
-    const list = document.getElementById('history-list') as HTMLOListElement;
-    for (const item of state.history) {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = `${item.title} ${item.url}`;
-      btn.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
-      li.appendChild(btn);
-      list.appendChild(li);
-    }
+    panel.innerHTML = `<div class="settings-shell"><h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list"></ol></div>`;
+    fillPlainList('history-list', state.history);
     document.getElementById('clear-history')?.addEventListener('click', () => api.invoke('history:clear'));
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'bookmarks') {
-    panel.innerHTML = `<h2>Bookmarks</h2><button type="button" id="close-panel">Close</button><ol id="bookmark-list"></ol>`;
-    const list = document.getElementById('bookmark-list') as HTMLOListElement;
-    for (const item of state.bookmarks) {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = `${item.title} ${item.url}`;
-      btn.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
-      li.appendChild(btn);
-      list.appendChild(li);
-    }
+    panel.innerHTML = `<div class="settings-shell"><h2>Bookmarks</h2><button type="button" id="close-panel">Close</button><ol id="bookmark-list"></ol></div>`;
+    fillPlainList('bookmark-list', state.bookmarks);
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'downloads') {
-    panel.innerHTML = `<h2>Downloads</h2><button type="button" id="close-panel">Close</button><ol id="download-list"></ol>`;
+    panel.innerHTML = `<div class="settings-shell"><h2>Downloads</h2><button type="button" id="close-panel">Close</button><ol id="download-list"></ol></div>`;
     const list = document.getElementById('download-list') as HTMLOListElement;
     for (const item of state.downloads) {
       const li = document.createElement('li');
@@ -218,7 +284,7 @@ function renderPanel(): void {
     }
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'jobs') {
-    panel.innerHTML = `<h2>Job history</h2><button type="button" id="close-panel">Close</button><ol id="job-list"></ol>`;
+    panel.innerHTML = `<div class="settings-shell"><h2>Job history</h2><button type="button" id="close-panel">Close</button><ol id="job-list"></ol></div>`;
     const list = document.getElementById('job-list') as HTMLOListElement;
     for (const job of state.jobs) {
       const li = document.createElement('li');
@@ -227,6 +293,19 @@ function renderPanel(): void {
       list.appendChild(li);
     }
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
+  }
+}
+
+function fillPlainList(id: string, items: { title: string; url: string }[]): void {
+  const list = document.getElementById(id) as HTMLOListElement;
+  for (const item of items) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = `${item.title} ${item.url}`;
+    btn.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
+    li.appendChild(btn);
+    list.appendChild(li);
   }
 }
 
@@ -251,14 +330,14 @@ async function fillModels(): Promise<void> {
   }
 }
 
-function fillSelect(id: string, items: { id: string; name: string }[], value: string): void {
+function fillSelect(id: string, items: { id: string; name: string; free?: boolean }[], value: string): void {
   const select = document.getElementById(id) as HTMLSelectElement | null;
   if (!select) return;
   select.innerHTML = '';
   for (const item of items) {
     const option = document.createElement('option');
     option.value = item.id;
-    option.textContent = item.name;
+    option.textContent = item.free ? `${item.name} (Free)` : item.name;
     select.appendChild(option);
   }
   if (value) select.value = value;
@@ -268,6 +347,19 @@ function closePanel(): void {
   panelMode = null;
   $('panel').hidden = true;
   void api.invoke('ui:panel', { open: false });
+}
+
+function setFindOpen(open: boolean): void {
+  ($('find-bar') as HTMLElement).hidden = !open;
+  void api.invoke('ui:find', { open });
+  if (open) ($('find-input') as HTMLInputElement).focus();
+  else void api.invoke('find:query', { query: '' });
+}
+
+function setLevel(level: number): void {
+  for (const id of ['orb', 'hero-orb']) {
+    ($(id) as HTMLElement).style.setProperty('--level', String(level));
+  }
 }
 
 async function startTalk(): Promise<void> {
@@ -301,7 +393,7 @@ async function startTalk(): Promise<void> {
       sum += v * v;
     }
     const level = Math.min(1, Math.sqrt(sum / data.length) * 4);
-    ($('orb') as HTMLElement).style.transform = `scale(${1 + level * 0.18})`;
+    setLevel(level);
     levelTimer = window.requestAnimationFrame(tick);
   };
   tick();
@@ -316,7 +408,7 @@ async function stopTalk(): Promise<void> {
   media?.getTracks().forEach((track) => track.stop());
   media = null;
   cancelAnimationFrame(levelTimer);
-  ($('orb') as HTMLElement).style.transform = '';
+  setLevel(0);
   await api.invoke('mic:set', { active: false });
   const blob = await done;
   recorder = null;
@@ -332,6 +424,7 @@ async function stopTalk(): Promise<void> {
     return;
   }
   ($('prompt') as HTMLTextAreaElement).value = result.text;
+  ($('hero-prompt') as HTMLInputElement).value = result.text;
   await sendPrompt(result.text);
 }
 
@@ -346,6 +439,14 @@ async function sendPrompt(text: string): Promise<void> {
   }
 }
 
+function bindTalk(button: HTMLElement): void {
+  button.addEventListener('mousedown', () => void startTalk());
+  button.addEventListener('mouseup', () => void stopTalk());
+  button.addEventListener('mouseleave', () => {
+    if (recorder) void stopTalk();
+  });
+}
+
 function bind(): void {
   $('btn-min').addEventListener('click', () => api.invoke('window:min'));
   $('btn-max').addEventListener('click', () => api.invoke('window:max'));
@@ -355,9 +456,11 @@ function bind(): void {
   $('btn-reload').addEventListener('click', () => api.invoke('nav:reload'));
   $('btn-stopnav').addEventListener('click', () => api.invoke('nav:stop'));
   $('btn-bookmark').addEventListener('click', () => api.invoke('bookmark:toggle'));
-  $('btn-find').addEventListener('click', () => {
-    const query = window.prompt('Find in page');
-    if (query) void api.invoke('find:query', { query });
+  $('btn-find').addEventListener('click', () => setFindOpen(true));
+  $('find-close').addEventListener('click', () => setFindOpen(false));
+  $('find-bar').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value });
   });
   $('btn-menu').addEventListener('click', () => {
     panelMode = panelMode ? null : 'settings';
@@ -372,22 +475,16 @@ function bind(): void {
     event.preventDefault();
     void sendPrompt(($('prompt') as HTMLTextAreaElement).value);
   });
+  $('hero-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = ($('hero-prompt') as HTMLInputElement).value;
+    ($('prompt') as HTMLTextAreaElement).value = text;
+    void sendPrompt(text);
+  });
   $('btn-stop').addEventListener('click', () => api.invoke('job:stop'));
-  $('approval-yes').addEventListener('click', () => {
-    if (!state?.pendingApproval) return;
-    void api.invoke('overlay:reply', { kind: 'approval', id: state.pendingApproval.id, value: 'allow' });
-  });
-  $('approval-no').addEventListener('click', () => {
-    if (!state?.pendingApproval) return;
-    void api.invoke('overlay:reply', { kind: 'approval', id: state.pendingApproval.id, value: 'deny' });
-  });
   $('btn-accept').addEventListener('click', () => api.invoke('first-use:accept'));
-  const talk = $('btn-talk');
-  talk.addEventListener('mousedown', () => void startTalk());
-  talk.addEventListener('mouseup', () => void stopTalk());
-  talk.addEventListener('mouseleave', () => {
-    if (recorder) void stopTalk();
-  });
+  bindTalk($('btn-talk'));
+  bindTalk($('hero-talk'));
   document.querySelectorAll('[data-job]').forEach((button) => {
     button.addEventListener('click', () => {
       const kind = (button as HTMLElement).dataset.job || 'research';
@@ -396,8 +493,10 @@ function bind(): void {
         form: 'Fill in the form on this page. Do not submit until I approve. Never type passwords, codes or card numbers.',
         research: 'Collect research from the pages I name into a CSV spreadsheet.',
       };
-      ($('prompt') as HTMLTextAreaElement).value = prompts[kind] || prompts.research;
-      ($('prompt') as HTMLTextAreaElement).focus();
+      const prompt = prompts[kind] || prompts.research;
+      ($('prompt') as HTMLTextAreaElement).value = prompt;
+      ($('hero-prompt') as HTMLInputElement).value = prompt;
+      ($('hero-prompt') as HTMLInputElement).focus();
     });
   });
 
@@ -421,7 +520,7 @@ function bind(): void {
     }
     if (ctrl && event.key.toLowerCase() === 'f') {
       event.preventDefault();
-      $('btn-find').click();
+      setFindOpen(true);
     }
     if (ctrl && (event.key === '=' || event.key === '+')) {
       event.preventDefault();

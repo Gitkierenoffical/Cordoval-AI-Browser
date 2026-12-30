@@ -135,6 +135,7 @@ export interface OverlayPayload {
   body: string;
   detail?: string;
   still?: string;
+  theme?: 'light' | 'dark';
   confirmLabel?: string;
   cancelLabel?: string;
   extraLabel?: string;

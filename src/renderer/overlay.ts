@@ -8,6 +8,7 @@ const root = document.getElementById('overlay-root') as HTMLElement;
 const title = document.getElementById('overlay-title') as HTMLElement;
 const body = document.getElementById('overlay-body') as HTMLElement;
 const detail = document.getElementById('overlay-detail') as HTMLElement;
+const still = document.getElementById('overlay-still') as HTMLImageElement;
 const confirmBtn = document.getElementById('overlay-confirm') as HTMLButtonElement;
 const cancelBtn = document.getElementById('overlay-cancel') as HTMLButtonElement;
 
@@ -15,9 +16,17 @@ let current: any = null;
 
 api.onShow((payload) => {
   current = payload;
+  if (payload.theme) document.documentElement.dataset.theme = payload.theme;
   root.hidden = false;
   title.textContent = payload.title || '';
   body.textContent = payload.body || '';
+  if (payload.still) {
+    still.hidden = false;
+    still.src = payload.still;
+  } else {
+    still.hidden = true;
+    still.removeAttribute('src');
+  }
   if (payload.detail) {
     detail.hidden = false;
     detail.textContent = payload.detail;
@@ -27,7 +36,8 @@ api.onShow((payload) => {
   }
   confirmBtn.textContent = payload.confirmLabel || 'OK';
   cancelBtn.textContent = payload.cancelLabel || 'Cancel';
-  confirmBtn.focus();
+  if (payload.kind === 'approval') cancelBtn.focus();
+  else confirmBtn.focus();
 });
 
 confirmBtn.addEventListener('click', () => {

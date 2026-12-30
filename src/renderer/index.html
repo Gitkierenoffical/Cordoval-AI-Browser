@@ -10,6 +10,12 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <div class="aurora" aria-hidden="true">
+      <span class="blob blob-a"></span>
+      <span class="blob blob-b"></span>
+      <span class="blob blob-c"></span>
+      <span class="blob blob-d"></span>
+    </div>
     <div id="app" class="app">
       <header class="titlebar">
         <div class="brand">
@@ -17,9 +23,15 @@
           <span>Cordoval AI Browser</span>
         </div>
         <div class="window-controls">
-          <button type="button" id="btn-min" aria-label="Minimise">Min</button>
-          <button type="button" id="btn-max" aria-label="Maximise">Max</button>
-          <button type="button" id="btn-close" aria-label="Close">Close</button>
+          <button type="button" id="btn-min" class="win-btn" aria-label="Minimise" title="Minimise">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>
+          </button>
+          <button type="button" id="btn-max" class="win-btn" aria-label="Maximise" title="Maximise">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
+          </button>
+          <button type="button" id="btn-close" class="win-btn win-close" aria-label="Close" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
         </div>
       </header>
 
@@ -27,42 +39,104 @@
 
       <div class="toolbar">
         <div class="nav">
-          <button type="button" id="btn-back" aria-label="Back">Back</button>
-          <button type="button" id="btn-forward" aria-label="Forward">Forward</button>
-          <button type="button" id="btn-reload" aria-label="Reload">Reload</button>
-          <button type="button" id="btn-stopnav" aria-label="Stop loading" hidden>Stop</button>
+          <button type="button" id="btn-back" class="icon-btn" aria-label="Back" title="Back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
+          </button>
+          <button type="button" id="btn-forward" class="icon-btn" aria-label="Forward" title="Forward">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+          </button>
+          <button type="button" id="btn-reload" class="icon-btn" aria-label="Reload" title="Reload">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.2-5.5" /><path d="M20 4v5h-5" /></svg>
+          </button>
+          <button type="button" id="btn-stopnav" class="icon-btn" aria-label="Stop loading" title="Stop loading" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
+          </button>
         </div>
         <form id="address-form" class="address">
+          <svg class="address-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" /></svg>
           <label class="sr-only" for="address">Address and search</label>
-          <input id="address" name="address" autocomplete="off" spellcheck="false" />
-          <button type="submit">Go</button>
+          <input id="address" name="address" autocomplete="off" spellcheck="false" placeholder="Search or enter an address" />
+          <button type="submit" class="icon-btn go" aria-label="Go" title="Go">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12" /><path d="m13 6 6 6-6 6" /></svg>
+          </button>
         </form>
         <div class="tools">
-          <button type="button" id="btn-bookmark" aria-label="Bookmark this page">Bookmark</button>
-          <button type="button" id="btn-find" aria-label="Find in page">Find</button>
-          <button type="button" id="btn-menu" aria-label="Menu">Menu</button>
+          <button type="button" id="btn-bookmark" class="icon-btn" aria-label="Bookmark this page" title="Bookmark this page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3-5 3z" /></svg>
+          </button>
+          <button type="button" id="btn-find" class="icon-btn" aria-label="Find in page" title="Find in page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" /></svg>
+          </button>
+          <button type="button" id="btn-menu" class="icon-btn" aria-label="Menu" title="Menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14" /></svg>
+          </button>
         </div>
       </div>
+
+      <form id="find-bar" class="find-bar glass" hidden>
+        <label class="sr-only" for="find-input">Find in page</label>
+        <input id="find-input" autocomplete="off" placeholder="Find in page" />
+        <button type="submit" class="icon-btn" aria-label="Find next" title="Find next">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        <button type="button" id="find-close" class="icon-btn" aria-label="Close find" title="Close find">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </form>
 
       <main class="stage">
         <section class="page-hole" id="page-hole" aria-label="Page">
           <div id="newtab" class="newtab" hidden>
-            <p class="eyebrow">Cordoval AI Browser</p>
-            <h1>Say what you want done.</h1>
-            <p class="lede">Talk or type. Watch each step. Stop at any time. The assistant asks before it sends, buys, deletes, submits or signs in.</p>
+            <div class="hero">
+              <div class="orb-stage">
+                <div id="hero-orb" class="orb idle" role="img" aria-label="Assistant idle"></div>
+              </div>
+              <p class="eyebrow">Cordoval AI Browser</p>
+              <h1>Say what you want done.</h1>
+              <p class="lede">Talk or type. Watch each step. Stop at any time. The assistant asks before it sends, buys, deletes, submits or signs in.</p>
+              <form id="hero-form" class="hero-ask">
+                <label class="sr-only" for="hero-prompt">Say or type what you want done</label>
+                <input id="hero-prompt" placeholder="Say or type what you want done" />
+                <button type="button" id="hero-talk" class="talk">Hold to talk</button>
+                <button type="submit" class="primary">Send</button>
+              </form>
+            </div>
             <div class="jobs">
               <button type="button" data-job="suppliers">
+                <span class="job-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M4 7h16v12H4z" /><path d="M8 7V5h8v2" /><path d="M8 12h8" /></svg>
+                </span>
                 <strong>Compare suppliers</strong>
                 <span>Read prices and delivery details, then save a spreadsheet.</span>
+                <em>Example: compare three laptop stands under 40 pounds.</em>
               </button>
               <button type="button" data-job="form">
+                <span class="job-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M6 4h9l3 3v13H6z" /><path d="M9 12h6M9 16h4" /></svg>
+                </span>
                 <strong>Fill in a form</strong>
                 <span>Complete the fields, then wait for your approval before submitting.</span>
+                <em>Example: fill the delivery form, then wait for me.</em>
               </button>
               <button type="button" data-job="research">
+                <span class="job-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" /><path d="M8 9h8M8 13h5" /></svg>
+                </span>
                 <strong>Collect research</strong>
                 <span>Gather facts from pages into a CSV spreadsheet.</span>
+                <em>Example: collect opening times from these pages.</em>
               </button>
+            </div>
+            <p id="shelf-empty" class="shelf-empty">Recent pages and bookmarks will appear here after you browse.</p>
+            <div class="shelves">
+              <section id="recent-shelf" hidden>
+                <h2>Recent pages</h2>
+                <div id="recent-list" class="shelf-list"></div>
+              </section>
+              <section id="bookmark-shelf" hidden>
+                <h2>Bookmarks</h2>
+                <div id="bookmark-shelf-list" class="shelf-list"></div>
+              </section>
             </div>
           </div>
         </section>
@@ -70,30 +144,27 @@
         <aside class="assistant glass" id="assistant" aria-label="Assistant">
           <div class="assistant-head">
             <h2>Assistant</h2>
-            <button type="button" id="btn-stop" class="stop" hidden>Stop</button>
-          </div>
-          <div class="orb-wrap">
-            <div id="orb" class="orb idle" role="img" aria-label="Assistant idle"></div>
-            <p id="orb-label">Idle</p>
-            <p id="mic-flag" class="mic-flag" hidden>Microphone on</p>
-          </div>
-          <ol id="steps" class="steps" aria-live="polite"></ol>
-          <p id="cost" class="cost">Cost: $0.00</p>
-          <div id="approval-card" class="approval-card" hidden>
-            <h3>Approval needed</h3>
-            <p id="approval-reason"></p>
-            <pre id="approval-detail"></pre>
-            <div class="row">
-              <button type="button" id="approval-no">No</button>
-              <button type="button" id="approval-yes" class="primary">Yes, do this once</button>
+            <div class="job-meter">
+              <span id="cost">No cost yet</span>
+              <span id="progress"></span>
+              <button type="button" id="btn-stop" class="stop" hidden>Stop</button>
             </div>
           </div>
+          <div class="orb-wrap">
+            <div class="orb-stage small">
+              <div id="orb" class="orb idle" role="img" aria-label="Assistant idle"></div>
+            </div>
+            <p id="orb-label">Idle</p>
+            <p id="mic-flag" class="mic-flag" hidden>Microphone on</p>
+            <p id="assistant-hint" class="assistant-hint">Steps appear here while a job runs.</p>
+          </div>
+          <ol id="steps" class="steps" aria-live="polite"></ol>
           <form id="prompt-form" class="prompt">
             <label class="sr-only" for="prompt">Ask the assistant</label>
             <textarea id="prompt" rows="3" placeholder="Type what you want done"></textarea>
             <div class="prompt-actions">
               <button type="button" id="btn-talk" aria-pressed="false">Hold to talk</button>
-              <button type="submit">Send</button>
+              <button type="submit" class="primary">Send</button>
             </div>
           </form>
           <p id="assistant-error" class="error" hidden></p>
@@ -105,7 +176,7 @@
         <h2>Before you start</h2>
         <p>Voice recordings and the content of pages the assistant works on are sent to OpenRouter and the AI provider you choose. Cordoval AI Browser has no account, no Cordoval server and no telemetry.</p>
         <p>Your OpenRouter key stays on this computer.</p>
-        <button type="button" id="btn-accept">I understand</button>
+        <button type="button" id="btn-accept" class="primary">I understand</button>
       </div>
     </div>
     <script src="./app.js"></script>
