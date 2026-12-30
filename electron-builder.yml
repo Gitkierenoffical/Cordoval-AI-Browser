@@ -1,0 +1,22 @@
+appId: uk.co.cordoval.aibrowser
+productName: Cordoval AI Browser
+copyright: Copyright (c) 2026 Cordoval
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+asar: true
+afterPack: scripts/after-pack.cjs
+win:
+  icon: assets/icons/icon.ico
+  target:
+    - target: zip
+      arch: [x64]
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Cordoval-AI-Browser-Setup-${version}.exe
+artifactName: Cordoval-AI-Browser-${version}-${os}-${arch}.${ext}
