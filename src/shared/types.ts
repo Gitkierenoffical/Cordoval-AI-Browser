@@ -74,6 +74,7 @@ export interface ModelChoice {
 
 export interface VoiceModelChoice extends ModelChoice {
   voices: string[];
+  formats?: string[];
 }
 
 export interface Settings {

@@ -52,6 +52,12 @@ export function validateBackup(raw: unknown): { ok: true; backup: BackupFile } |
   if ('apiKey' in settings || 'key' in settings || 'openRouterKey' in settings) {
     return { ok: false, error: 'The backup contains a key field, so it was refused.' };
   }
+  for (const key of ['chatModel', 'sttModel', 'ttsModel']) {
+    const value = settings[key];
+    if (typeof value === 'string' && value.toLowerCase().includes('llama')) {
+      return { ok: false, error: 'The backup names a Llama model, so it was refused.' };
+    }
+  }
   return {
     ok: true,
     backup: {

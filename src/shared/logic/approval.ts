@@ -12,10 +12,13 @@ export interface ElementSnapshot {
   inForm: boolean;
   isSubmit: boolean;
   inputMode: string;
+  label?: string;
+  frame?: number;
+  uncertain?: boolean;
 }
 
 export interface ActionSnapshot {
-  kind: 'click' | 'type' | 'key' | 'navigate' | 'download' | 'upload' | 'submit';
+  kind: 'click' | 'type' | 'key' | 'navigate' | 'download' | 'upload' | 'submit' | 'tab';
   url: string;
   pageTitle: string;
   element?: ElementSnapshot | null;
@@ -35,16 +38,16 @@ export interface ApprovalDecision {
   dataSummary: string;
 }
 
-const SENSITIVE_FIELD = /password|passwd|one-time|otp|totp|cc-|card|cvc|cvv|csc|iban|account.?number/i;
+const SENSITIVE_FIELD = /password|passwd|one-time|otp|totp|cc-|card|cvc|cvv|csc|iban|account.?number|código|codigo|contraseña|mot de passe/i;
 const RISKY_WORDS =
-  /\b(send|submit|buy|purchase|pay|checkout|order|delete|remove|sign in|signin|log in|login|confirm|transfer|donate|subscribe|unsubscribe|place order|add to cart)\b/i;
+  /\b(send|submit|buy|purchase|pay|checkout|order|delete|remove|sign in|signin|log in|login|confirm|transfer|donate|subscribe|unsubscribe|place order|add to cart|comprar|enviar|pagar|eliminar|supprimer|borrar|anmelden|kaufen)\b/i;
 const EXECUTABLE = /\.(exe|msi|bat|cmd|com|scr|ps1|dll|apk|dmg|pkg|sh|bin|jar|appimage)$/i;
 
 export function isSensitiveField(element: ElementSnapshot | null | undefined): boolean {
   if (!element) return false;
   const type = (element.type || '').toLowerCase();
   if (type === 'password') return true;
-  const blob = `${element.name} ${element.id} ${element.autocomplete} ${element.inputMode} ${element.text}`;
+  const blob = `${element.name} ${element.id} ${element.autocomplete} ${element.inputMode} ${element.text} ${element.label || ''}`;
   if (SENSITIVE_FIELD.test(blob)) return true;
   const auto = (element.autocomplete || '').toLowerCase();
   if (['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc', 'cc-exp'].includes(auto)) {
@@ -66,6 +69,27 @@ function raisedByModel(label: string | undefined): boolean {
   return RISKY_WORDS.test(label) || /password|payment|card|sign.?in/i.test(label);
 }
 
+function plainNavigation(element: ElementSnapshot | null): boolean {
+  if (!element) return false;
+  const tag = (element.tag || '').toLowerCase();
+  const role = (element.role || '').toLowerCase();
+  if (tag !== 'a' && role !== 'link') return false;
+  const href = element.href || '';
+  if (!href.startsWith('http://') && !href.startsWith('https://')) return false;
+  if (element.type === 'file') return false;
+  const text = `${element.text} ${element.label || ''} ${href} ${element.formAction}`;
+  if (RISKY_WORDS.test(text)) return false;
+  try {
+    const url = new URL(href);
+    if (/(checkout|confirm|delete|remove|purchase|payment|signin|sign-in|login|logout)/.test(`${url.pathname} ${url.search}`.toLowerCase())) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
   const element = snapshot.element ?? null;
   const site = siteOf(snapshot.url);
@@ -81,7 +105,7 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
     };
   }
 
-  if (snapshot.kind === 'navigate') {
+  if (snapshot.kind === 'navigate' || snapshot.kind === 'tab') {
     try {
       const url = new URL(snapshot.url);
       if (url.protocol === 'mailto:' || (url.protocol !== 'http:' && url.protocol !== 'https:' && url.protocol !== 'cordoval:')) {
@@ -90,6 +114,16 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
           blocked: false,
           reason: 'This would open another app or send a message.',
           actionLabel: `Open ${url.protocol} address`,
+          dataSummary: snapshot.url,
+        };
+      }
+      const actionUrl = /(checkout|confirm|delete|remove|purchase|payment|signin|sign-in|login)/.test(`${url.pathname} ${url.search}`.toLowerCase());
+      if (snapshot.kind === 'tab' || actionUrl || RISKY_WORDS.test(snapshot.url) || snapshot.uncertain) {
+        return {
+          needsApproval: true,
+          blocked: false,
+          reason: snapshot.kind === 'tab' ? 'This would open a new tab.' : 'This address may send, buy, delete, submit or sign in.',
+          actionLabel: snapshot.kind === 'tab' ? 'Open a new tab' : 'Open an address',
           dataSummary: snapshot.url,
         };
       }
@@ -106,7 +140,7 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
 
   if (snapshot.kind === 'download') {
     const name = snapshot.downloadName || '';
-    if (EXECUTABLE.test(name) || snapshot.uncertain) {
+    if (EXECUTABLE.test(name) || snapshot.uncertain || !name) {
       return {
         needsApproval: true,
         blocked: false,
@@ -117,7 +151,7 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
     }
   }
 
-  if (snapshot.kind === 'upload') {
+  if (snapshot.kind === 'upload' || element?.type === 'file') {
     return {
       needsApproval: true,
       blocked: false,
@@ -129,25 +163,31 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
 
   const method = (element?.formMethod || '').toLowerCase();
   const href = element?.href || '';
-  const text = `${element?.text || ''} ${element?.name || ''} ${element?.id || ''}`;
+  const text = `${element?.text || ''} ${element?.label || ''} ${element?.name || ''} ${element?.id || ''}`;
   const type = (element?.type || '').toLowerCase();
   const tag = (element?.tag || '').toLowerCase();
+  const role = (element?.role || '').toLowerCase();
 
   const formSubmit =
     snapshot.kind === 'submit' ||
     element?.isSubmit ||
     type === 'submit' ||
     type === 'image' ||
-    (snapshot.kind === 'key' && snapshot.key === 'Enter' && !!element?.inForm) ||
-    (snapshot.kind === 'click' && element?.inForm && (tag === 'button' && type !== 'button'));
+    (snapshot.kind === 'key' && snapshot.key === 'Enter');
+
+  const scripted =
+    snapshot.kind === 'click' &&
+    !plainNavigation(element) &&
+    (tag === 'button' || tag === 'input' || tag === 'summary' || role === 'button' || role === 'menuitem' || role === 'link' || !element?.text);
 
   const riskyControl = RISKY_WORDS.test(text) || RISKY_WORDS.test(href) || RISKY_WORDS.test(element?.formAction || '');
   const mailto = href.toLowerCase().startsWith('mailto:');
   const external = href !== '' && !href.startsWith('http:') && !href.startsWith('https:') && !href.startsWith('#') && !href.startsWith('/');
   const paymentField = element ? isSensitiveField(element) && snapshot.kind !== 'type' : false;
   const nonGet = method !== '' && method !== 'get';
+  const unclear = Boolean(snapshot.uncertain || element?.uncertain || (snapshot.kind === 'click' && !plainNavigation(element) && !scripted && tag !== 'a'));
 
-  if (snapshot.uncertain && (snapshot.kind === 'click' || snapshot.kind === 'key')) {
+  if (unclear && (snapshot.kind === 'click' || snapshot.kind === 'key')) {
     return {
       needsApproval: true,
       blocked: false,
@@ -157,8 +197,9 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
     };
   }
 
-  if (formSubmit || riskyControl || mailto || external || paymentField || nonGet || modelRaised) {
+  if (formSubmit || scripted || riskyControl || mailto || external || paymentField || nonGet || modelRaised) {
     const dataBits = [
+      `Site: ${site}`,
       element?.formAction ? `Form action: ${element.formAction}` : '',
       method ? `Method: ${method.toUpperCase()}` : '',
       snapshot.typedText ? `Text: ${snapshot.typedText}` : '',
@@ -169,7 +210,7 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
     return {
       needsApproval: true,
       blocked: false,
-      reason: modelRaised && !(formSubmit || riskyControl)
+      reason: modelRaised && !(formSubmit || riskyControl || scripted)
         ? 'The assistant described this as a sensitive action.'
         : 'This may send, buy, delete, submit or sign in.',
       actionLabel: formSubmit ? 'Submit a form' : riskyControl ? 'Use a sensitive control' : 'Continue with a sensitive action',
@@ -199,5 +240,9 @@ export function approvalStillValid(
 
 export function elementKey(element: ElementSnapshot | null | undefined): string {
   if (!element) return '';
-  return [element.tag, element.type, element.id, element.name, element.href, element.text].join('|');
+  return [element.tag, element.type, element.id, element.name, element.href, element.text, element.label || '', element.formAction, element.formMethod, String(element.frame ?? '')].join('|');
+}
+
+export function isExecutableName(name: string): boolean {
+  return EXECUTABLE.test(name);
 }

@@ -22,25 +22,27 @@ export function readCost(usage: UsageLike | null | undefined): CostRecord {
   return { known: false, usd: null, note: 'Cost was not available for this step.' };
 }
 
+function knownAmount(cost: CostRecord): number {
+  return cost.usd !== null && Number.isFinite(cost.usd) ? cost.usd : 0;
+}
+
 export function addCost(total: CostRecord, next: CostRecord): CostRecord {
-  if (!total.known && (total.usd === 0 || total.usd === null) && !total.note.includes('incomplete')) {
-    return next;
+  const started = !total.known && total.note === 'No cost yet';
+  if (started) return { ...next, usd: next.usd };
+  const usd = knownAmount(total) + knownAmount(next);
+  if (total.known && next.known && total.usd !== null && next.usd !== null) {
+    return { known: true, usd: total.usd + next.usd, note: '' };
   }
-  if (!total.known || !next.known || total.usd === null || next.usd === null) {
-    const usd = total.known && total.usd !== null && next.known && next.usd !== null
-      ? total.usd + next.usd
-      : total.usd ?? next.usd;
-    return {
-      known: false,
-      usd: total.known || next.known ? usd : null,
-      note: 'Some costs were not available, so the total may be incomplete.',
-    };
-  }
-  return { known: true, usd: total.usd + next.usd, note: '' };
+  return {
+    known: false,
+    usd,
+    note: 'Some costs were not available, so the total may be incomplete.',
+  };
 }
 
 export function formatCost(cost: CostRecord): string {
   if (!cost.known || cost.usd === null) {
+    if (cost.usd !== null && cost.note) return `${cost.note} Known so far: $${cost.usd.toFixed(4)}.`;
     return cost.note || 'Cost was not available.';
   }
   if (cost.usd === 0) return '$0.00';
@@ -49,7 +51,7 @@ export function formatCost(cost: CostRecord): string {
 }
 
 export function wouldExceedLimit(spent: CostRecord, limitUsd: number): boolean {
-  if (!spent.known || spent.usd === null) return false;
+  if (spent.usd === null) return false;
   return spent.usd >= limitUsd;
 }
 
