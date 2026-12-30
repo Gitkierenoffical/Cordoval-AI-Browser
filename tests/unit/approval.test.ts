@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { approvalStillValid, decideApproval, isSensitiveField } from '../../src/shared/logic/approval';
+
+const base = {
+  tag: 'button',
+  type: 'button',
+  name: '',
+  id: '',
+  role: '',
+  text: 'Next',
+  href: '',
+  formAction: '',
+  formMethod: '',
+  autocomplete: '',
+  inForm: false,
+  isSubmit: false,
+  inputMode: '',
+};
+
+describe('approval rules', () => {
+  it('asks before a form submit', () => {
+    const decision = decideApproval({
+      kind: 'click',
+      url: 'https://example.com/form',
+      pageTitle: 'Form',
+      element: { ...base, type: 'submit', isSubmit: true, inForm: true, text: 'Send' },
+    });
+    expect(decision.needsApproval).toBe(true);
+  });
+
+  it('asks before Enter in a form', () => {
+    const decision = decideApproval({
+      kind: 'key',
+      url: 'https://example.com/form',
+      pageTitle: 'Form',
+      key: 'Enter',
+      element: { ...base, tag: 'input', type: 'text', inForm: true, text: 'Name' },
+    });
+    expect(decision.needsApproval).toBe(true);
+  });
+
+  it('blocks typing into password fields', () => {
+    const element = { ...base, tag: 'input', type: 'password', text: '' };
+    expect(isSensitiveField(element)).toBe(true);
+    const decision = decideApproval({
+      kind: 'type',
+      url: 'https://example.com/login',
+      pageTitle: 'Login',
+      element,
+      typedText: 'secret',
+    });
+    expect(decision.blocked).toBe(true);
+    expect(decision.needsApproval).toBe(false);
+  });
+
+  it('lets a model label raise risk but never lower it', () => {
+    const safe = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Home',
+      element: { ...base, text: 'Read more' },
+      modelLabel: 'just a harmless click',
+    });
+    expect(safe.needsApproval).toBe(false);
+
+    const raised = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Home',
+      element: { ...base, text: 'Read more' },
+      modelLabel: 'submit the order',
+    });
+    expect(raised.needsApproval).toBe(true);
+
+    const stillNeeded = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Home',
+      element: { ...base, type: 'submit', isSubmit: true, text: 'Pay' },
+      modelLabel: 'harmless',
+    });
+    expect(stillNeeded.needsApproval).toBe(true);
+  });
+
+  it('asks when the target is uncertain', () => {
+    const decision = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Home',
+      uncertain: true,
+    });
+    expect(decision.needsApproval).toBe(true);
+  });
+
+  it('voids approval when the page changes', () => {
+    expect(
+      approvalStillValid(
+        { url: 'https://a.example', elementKey: 'a', pageFingerprint: '1' },
+        { url: 'https://a.example', elementKey: 'a', pageFingerprint: '2' },
+      ),
+    ).toBe(false);
+  });
+});
