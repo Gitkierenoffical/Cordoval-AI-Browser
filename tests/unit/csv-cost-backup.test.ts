@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildBackup, validateBackup } from '../../src/shared/logic/backup';
-import { addCost, formatCost, readCost, wouldExceedLimit } from '../../src/shared/logic/cost';
+import { addCost, emptyCost, formatCost, readCost, wouldExceedLimit } from '../../src/shared/logic/cost';
 import { guardCsvCell, toCsv } from '../../src/shared/logic/csv';
 
 describe('csv', () => {
@@ -27,6 +27,12 @@ describe('cost', () => {
     expect(total.known).toBe(false);
     expect(wouldExceedLimit(readCost({ cost: 1.2 }), 1)).toBe(true);
     expect(wouldExceedLimit(readCost({}), 1)).toBe(false);
+  });
+
+  it('does not treat a job that has not been billed as a zero cost', () => {
+    expect(emptyCost().known).toBe(false);
+    expect(addCost(emptyCost(), readCost({ cost: 0 }))).toEqual({ known: true, usd: 0, note: '' });
+    expect(addCost(emptyCost(), readCost({ cost: 0.002 })).usd).toBe(0.002);
   });
 });
 

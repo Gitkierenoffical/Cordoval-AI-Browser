@@ -127,8 +127,8 @@ function renderAssistant(): void {
   });
   const cost = state.currentJob?.cost;
   if (!state.currentJob) $('cost').textContent = 'No cost yet';
-  else if (cost?.known) $('cost').textContent = `Cost: $${Number(cost.usd).toFixed(cost.usd > 0 && cost.usd < 0.01 ? 6 : 4)}`;
-  else $('cost').textContent = `Cost: ${cost?.note || 'not available'}`;
+  else if (cost?.known) $('cost').textContent = `Cost: ${cost.usd === 0 ? '$0.00' : `$${Number(cost.usd).toFixed(cost.usd > 0 && cost.usd < 0.01 ? 6 : 4)}`}`;
+  else $('cost').textContent = cost?.note || 'Cost not available';
   const limit = state.settings?.stepLimit || 0;
   $('progress').textContent = state.currentJob ? `${items.length} of ${limit} steps` : '';
 }

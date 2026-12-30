@@ -23,6 +23,9 @@ export function readCost(usage: UsageLike | null | undefined): CostRecord {
 }
 
 export function addCost(total: CostRecord, next: CostRecord): CostRecord {
+  if (!total.known && (total.usd === 0 || total.usd === null) && !total.note.includes('incomplete')) {
+    return next;
+  }
   if (!total.known || !next.known || total.usd === null || next.usd === null) {
     const usd = total.known && total.usd !== null && next.known && next.usd !== null
       ? total.usd + next.usd
@@ -51,5 +54,5 @@ export function wouldExceedLimit(spent: CostRecord, limitUsd: number): boolean {
 }
 
 export function emptyCost(): CostRecord {
-  return { known: true, usd: 0, note: '' };
+  return { known: false, usd: 0, note: 'No cost yet' };
 }
