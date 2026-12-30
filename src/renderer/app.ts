@@ -2,6 +2,8 @@ interface CordovalApi {
   invoke: (channel: string, payload?: unknown) => Promise<any>;
   onState: (handler: (state: any) => void) => void;
   onAudio: (handler: (payload: { mime: string; data: string }) => void) => void;
+  onAudioStop: (handler: () => void) => void;
+  onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => void;
 }
 
 const api = (window as unknown as { cordoval: CordovalApi }).cordoval;
@@ -15,6 +17,9 @@ let audioContext: AudioContext | null = null;
 let analyser: AnalyserNode | null = null;
 let levelTimer = 0;
 let panelMode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs' | null = null;
+let settingsBuilt = false;
+let playing: HTMLAudioElement | null = null;
+let ttsChoices: any[] = [];
 
 function applyTheme(appearance: string): void {
   const dark =
@@ -49,7 +54,10 @@ function render(next: any): void {
   renderAssistant();
   renderShelves();
   ($('first-use') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
-  if (panelMode) renderPanel();
+  ($('first-use-backdrop') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
+  ($('zoom-label') as HTMLElement).textContent = `${Math.round((next.zoom || 1) * 100)}%`;
+  if (panelMode && panelMode !== 'settings') renderPanel();
+  else if (panelMode === 'settings' && !settingsBuilt) renderPanel();
 }
 
 function renderTabs(): void {
@@ -165,6 +173,7 @@ function renderPanel(): void {
   panel.hidden = false;
   void api.invoke('ui:panel', { open: true });
   if (panelMode === 'settings') {
+    settingsBuilt = true;
     panel.innerHTML = `
       <div class="settings-shell">
         <h2>Settings</h2>
@@ -262,7 +271,12 @@ function renderPanel(): void {
       });
     });
     document.getElementById('backup')?.addEventListener('click', () => api.invoke('backup:save'));
-    document.getElementById('load-backup')?.addEventListener('click', () => api.invoke('backup:load'));
+    document.getElementById('load-backup')?.addEventListener('click', async () => {
+      const message = await api.invoke('backup:load');
+      const status = document.getElementById('key-status');
+      if (status) status.textContent = String(message || '');
+    });
+    document.getElementById('tts-model')?.addEventListener('change', () => fillVoices());
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
     document.getElementById('model-search')?.addEventListener('input', () => fillModels());
   } else if (panelMode === 'history') {
@@ -304,7 +318,10 @@ function fillPlainList(id: string, items: { title: string; url: string }[]): voi
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = `${item.title} ${item.url}`;
-    btn.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
+    btn.addEventListener('click', () => {
+      void api.invoke('history:open', { url: item.url });
+      closePanel();
+    });
     li.appendChild(btn);
     list.appendChild(li);
   }
@@ -320,16 +337,22 @@ async function fillModels(): Promise<void> {
     fillSelect('chat-model', chat, latest.settings.chatModel || state.settings.chatModel);
     fillSelect('stt-model', stt, state.settings.sttModel);
     fillSelect('tts-model', tts, state.settings.ttsModel);
-    const chosen = tts.find((item: any) => item.id === (document.getElementById('tts-model') as HTMLSelectElement).value) || tts[0];
-    fillSelect(
-      'tts-voice',
-      (chosen?.voices || []).map((voice: string) => ({ id: voice, name: voice })),
-      state.settings.ttsVoice,
-    );
+    ttsChoices = tts;
+    fillVoices();
   } catch (error) {
     const status = document.getElementById('key-status');
     if (status) status.textContent = error instanceof Error ? error.message : 'Models could not be loaded.';
   }
+}
+
+function fillVoices(): void {
+  const modelId = (document.getElementById('tts-model') as HTMLSelectElement | null)?.value || '';
+  const chosen = ttsChoices.find((item: any) => item.id === modelId) || ttsChoices[0];
+  fillSelect(
+    'tts-voice',
+    (chosen?.voices || []).map((voice: string) => ({ id: voice, name: voice })),
+    state.settings.ttsVoice,
+  );
 }
 
 function fillSelect(id: string, items: { id: string; name: string; free?: boolean }[], value: string): void {
@@ -347,8 +370,17 @@ function fillSelect(id: string, items: { id: string; name: string; free?: boolea
 
 function closePanel(): void {
   panelMode = null;
+  settingsBuilt = false;
   $('panel').hidden = true;
+  ($('app-menu') as HTMLElement).hidden = true;
   void api.invoke('ui:panel', { open: false });
+}
+
+function openPanel(mode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs'): void {
+  panelMode = mode;
+  settingsBuilt = false;
+  ($('app-menu') as HTMLElement).hidden = true;
+  renderPanel();
 }
 
 function setFindOpen(open: boolean): void {
@@ -381,6 +413,7 @@ async function startTalk(): Promise<void> {
     if (event.data.size) chunks.push(event.data);
   };
   recorder.start();
+  if (audioContext) void audioContext.close();
   audioContext = new AudioContext();
   const source = audioContext.createMediaStreamSource(media);
   analyser = audioContext.createAnalyser();
@@ -411,6 +444,11 @@ async function stopTalk(): Promise<void> {
   media = null;
   cancelAnimationFrame(levelTimer);
   setLevel(0);
+  if (audioContext) {
+    void audioContext.close();
+    audioContext = null;
+  }
+  analyser = null;
   await api.invoke('mic:set', { active: false });
   const blob = await done;
   recorder = null;
@@ -442,10 +480,30 @@ async function sendPrompt(text: string): Promise<void> {
 }
 
 function bindTalk(button: HTMLElement): void {
-  button.addEventListener('mousedown', () => void startTalk());
-  button.addEventListener('mouseup', () => void stopTalk());
-  button.addEventListener('mouseleave', () => {
+  const press = () => {
+    button.setAttribute('aria-pressed', 'true');
+    void startTalk();
+  };
+  const release = () => {
+    button.setAttribute('aria-pressed', 'false');
     if (recorder) void stopTalk();
+  };
+  button.addEventListener('mousedown', press);
+  button.addEventListener('mouseup', release);
+  button.addEventListener('mouseleave', () => {
+    if (recorder) release();
+  });
+  button.addEventListener('keydown', (event) => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (!recorder) press();
+    }
+  });
+  button.addEventListener('keyup', (event) => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      release();
+    }
   });
 }
 
@@ -464,10 +522,17 @@ function bind(): void {
     event.preventDefault();
     void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value });
   });
+  $('btn-zoom-in').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 }));
+  $('btn-zoom-out').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 }));
+  $('zoom-label').addEventListener('click', () => api.invoke('zoom:set', { zoom: 1 }));
   $('btn-menu').addEventListener('click', () => {
-    panelMode = panelMode ? null : 'settings';
-    if (panelMode) renderPanel();
-    else closePanel();
+    const menu = $('app-menu') as HTMLElement;
+    menu.hidden = !menu.hidden;
+  });
+  document.querySelectorAll('#app-menu [data-panel]').forEach((button) => {
+    button.addEventListener('click', () => {
+      openPanel(((button as HTMLElement).dataset.panel || 'settings') as 'settings');
+    });
   });
   $('address-form').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -546,31 +611,45 @@ function bind(): void {
     }
     if (ctrl && event.key.toLowerCase() === 'h') {
       event.preventDefault();
-      panelMode = 'history';
-      renderPanel();
+      openPanel('history');
     }
     if (ctrl && event.key.toLowerCase() === 'j') {
       event.preventDefault();
-      panelMode = 'downloads';
-      renderPanel();
+      openPanel('downloads');
     }
     if (ctrl && event.shiftKey && event.key.toLowerCase() === 'o') {
       event.preventDefault();
-      panelMode = 'bookmarks';
-      renderPanel();
+      openPanel('bookmarks');
     }
+  });
+  api.onShortcut((payload) => {
+    if (payload.key === 'l') ($('address') as HTMLInputElement).focus();
+    if (payload.key === 't') void api.invoke('tab:new', {});
+    if (payload.key === 'w') void api.invoke('tab:close', {});
+    if (payload.key === 'r') void api.invoke('nav:reload');
+    if (payload.key === 'f') setFindOpen(true);
+    if (payload.key === 'h') openPanel('history');
+    if (payload.key === 'j') openPanel('downloads');
+    if (payload.key === '=' || payload.key === '+') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 });
+    if (payload.key === '-') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 });
+    if (payload.key === '0') void api.invoke('zoom:set', { zoom: 1 });
   });
 }
 
 api.onState(render);
 api.onAudio((payload) => {
-  const audio = new Audio(`data:${payload.mime};base64,${payload.data}`);
-  void audio.play();
+  playing?.pause();
+  playing = new Audio(`data:${payload.mime};base64,${payload.data}`);
+  void playing.play();
+});
+api.onAudioStop(() => {
+  playing?.pause();
+  playing = null;
+  if (recorder) void stopTalk();
 });
 bind();
 void api.invoke('state:get').then(render);
 
 window.addEventListener('cordoval-open-settings', () => {
-  panelMode = 'settings';
-  renderPanel();
+  openPanel('settings');
 });

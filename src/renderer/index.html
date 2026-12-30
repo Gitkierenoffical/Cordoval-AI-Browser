@@ -67,6 +67,13 @@
           <button type="button" id="btn-find" class="icon-btn" aria-label="Find in page" title="Find in page">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" /></svg>
           </button>
+          <button type="button" id="btn-zoom-out" class="icon-btn" aria-label="Zoom out" title="Zoom out">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
+          </button>
+          <span id="zoom-label" class="zoom-label" title="Zoom">100%</span>
+          <button type="button" id="btn-zoom-in" class="icon-btn" aria-label="Zoom in" title="Zoom in">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>
+          </button>
           <button type="button" id="btn-menu" class="icon-btn" aria-label="Menu" title="Menu">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14" /></svg>
           </button>
@@ -173,6 +180,14 @@
       </main>
 
       <section id="panel" class="panel glass" hidden></section>
+      <div id="app-menu" class="app-menu glass" hidden>
+        <button type="button" data-panel="history">History</button>
+        <button type="button" data-panel="bookmarks">Bookmarks</button>
+        <button type="button" data-panel="downloads">Downloads</button>
+        <button type="button" data-panel="jobs">Job history</button>
+        <button type="button" data-panel="settings">Settings</button>
+      </div>
+      <div id="first-use-backdrop" class="first-use-backdrop" hidden></div>
       <div id="first-use" class="modal glass" hidden>
         <h2>Before you start</h2>
         <p>Voice recordings and the content of pages the assistant works on are sent to OpenRouter and the AI provider you choose. Cordoval AI Browser has no account, no Cordoval server and no telemetry.</p>
