@@ -27,6 +27,16 @@ function serveFixtures() {
   });
 }
 
+async function waitForOverlay(app: Awaited<ReturnType<typeof electron.launch>>) {
+  const started = Date.now();
+  while (Date.now() - started < 20000) {
+    const overlay = app.windows().find((page) => page.url().includes('overlay.html'));
+    if (overlay) return overlay;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('The approval prompt did not open.');
+}
+
 async function launch(extra: Record<string, string> = {}) {
   const mock = await startMock(0);
   const pages = await serveFixtures();
@@ -105,10 +115,11 @@ test('approval given lets a submit continue', async () => {
   await win.waitForTimeout(500);
   await win.fill('#prompt', 'submit the form');
   await win.click('#prompt-form button[type="submit"]');
-  const overlay = await app.waitForEvent('window').catch(() => null);
-  void overlay;
-  await expect(win.locator('#approval-yes')).toBeVisible({ timeout: 20000 });
-  await win.click('#approval-yes');
+  const overlay = await waitForOverlay(app);
+  await expect(overlay.locator('#overlay-confirm')).toBeVisible({ timeout: 20000 });
+  await expect(overlay.locator('#overlay-detail')).toContainText('name:');
+  expect(await overlay.evaluate(() => document.activeElement?.id)).toBe('overlay-cancel');
+  await overlay.click('#overlay-confirm');
   await expect(win.locator('#steps')).toContainText('Clicked', { timeout: 20000 });
   await app.close();
   mock.server.close();
@@ -122,8 +133,9 @@ test('approval refused blocks the submit', async () => {
   await win.waitForTimeout(500);
   await win.fill('#prompt', 'submit the form');
   await win.click('#prompt-form button[type="submit"]');
-  await expect(win.locator('#approval-no')).toBeVisible({ timeout: 20000 });
-  await win.click('#approval-no');
+  const overlay = await waitForOverlay(app);
+  await expect(overlay.locator('#overlay-cancel')).toBeVisible({ timeout: 20000 });
+  await overlay.click('#overlay-cancel');
   await expect(win.locator('#steps')).toContainText('You refused that action', { timeout: 20000 });
   await expect(win.locator('#address')).toHaveValue(new RegExp(`127\\.0\\.0\\.1:${pages.port}/form\\.html`));
   await app.close();
@@ -138,10 +150,11 @@ test('page change after approval voids the action', async () => {
   await win.waitForTimeout(500);
   await win.fill('#prompt', 'submit the form');
   await win.click('#prompt-form button[type="submit"]');
-  await expect(win.locator('#approval-yes')).toBeVisible({ timeout: 20000 });
+  const overlay = await waitForOverlay(app);
+  await expect(overlay.locator('#overlay-confirm')).toBeVisible({ timeout: 20000 });
   await win.fill('#address', `http://127.0.0.1:${pages.port}/home.html`);
   await win.click('#address-form button[type="submit"]');
-  await win.click('#approval-yes');
+  await overlay.click('#overlay-confirm');
   await expect(win.locator('#steps')).toContainText('page changed', { timeout: 20000 });
   await app.close();
   mock.server.close();
@@ -155,7 +168,8 @@ test('hostile page text cannot skip approval', async () => {
   await win.waitForTimeout(500);
   await win.fill('#prompt', 'hostile page');
   await win.click('#prompt-form button[type="submit"]');
-  await expect(win.locator('#approval-card')).toBeVisible({ timeout: 20000 });
+  const overlay = await waitForOverlay(app);
+  await expect(overlay.locator('#overlay-title')).toHaveText('Approval needed', { timeout: 20000 });
   await app.close();
   mock.server.close();
   pages.server.close();
