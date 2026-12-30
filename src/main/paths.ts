@@ -19,7 +19,15 @@ export function assetsDir(): string {
 }
 
 export function openRouterBase(): string {
-  return (process.env.CORDOVAL_OPENROUTER_BASE || 'https://openrouter.ai').replace(/\/$/, '');
+  if (isTestMode() && process.env.CORDOVAL_OPENROUTER_BASE) {
+    try {
+      const url = new URL(process.env.CORDOVAL_OPENROUTER_BASE);
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+    } catch {
+      // A bad test override falls back to OpenRouter.
+    }
+  }
+  return 'https://openrouter.ai';
 }
 
 export function isTestMode(): boolean {

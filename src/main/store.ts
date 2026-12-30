@@ -42,6 +42,9 @@ function writeJson(name: string, value: unknown): void {
 export function loadStore(): void {
   mkdirSync(userDataDir(), { recursive: true });
   state.settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>('settings.json', {}) };
+  for (const key of ['chatModel', 'sttModel', 'ttsModel'] as const) {
+    if (state.settings[key].toLowerCase().includes('llama')) state.settings[key] = '';
+  }
   state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
   state.history = readJson<HistoryEntry[]>('history.json', []);
   state.jobs = readJson<JobRecord[]>('jobs.json', []);
@@ -52,7 +55,12 @@ export function getSettings(): Settings {
 }
 
 export function updateSettings(patch: Partial<Settings>): Settings {
-  state.settings = { ...state.settings, ...patch };
+  const next = { ...patch };
+  for (const key of ['chatModel', 'sttModel', 'ttsModel'] as const) {
+    const value = next[key];
+    if (typeof value === 'string' && value.toLowerCase().includes('llama')) delete next[key];
+  }
+  state.settings = { ...state.settings, ...next };
   writeJson('settings.json', state.settings);
   return state.settings;
 }

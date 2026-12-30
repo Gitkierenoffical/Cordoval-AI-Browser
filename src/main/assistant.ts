@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, dialog } from 'electron';
+import { app } from 'electron';
 import {
   approvalStillValid,
   decideApproval,
@@ -11,17 +11,26 @@ import {
 } from '../shared/logic/approval';
 import { addCost, emptyCost, wouldExceedLimit } from '../shared/logic/cost';
 import { toCsv } from '../shared/logic/csv';
+import { validControlId } from '../shared/logic/ids';
 import { assistantMayOpen } from '../shared/logic/urls';
 import type { AssistantState, CostRecord, JobRecord } from '../shared/types';
-import { chat, listChatModels, OpenRouterError, pickDefaultChatModel, speak, type ChatMessage } from './openrouter';
+import {
+  chat,
+  chooseSpeechFormat,
+  listChatModels,
+  listTtsModels,
+  OpenRouterError,
+  pickDefaultChatModel,
+  speak,
+  type ChatMessage,
+} from './openrouter';
 import {
   clearHighlightScript,
   clickScript,
-  fingerprintScript,
+  enterScript,
   formValuesScript,
   highlightScript,
   inspectScript,
-  PAGE_SNAPSHOT_SCRIPT,
   scrollScript,
   typeScript,
 } from './page-tools';
@@ -152,7 +161,7 @@ When the job is done, call finish.`;
 export class AssistantController {
   private browser: BrowserController;
   private abort: AbortController | null = null;
-  private queue: Promise<void> = Promise.resolve();
+  private busy = false;
   private stopped = false;
   state: AssistantState = 'idle';
   currentJob: JobRecord | null = null;
@@ -166,6 +175,10 @@ export class AssistantController {
 
   constructor(browser: BrowserController) {
     this.browser = browser;
+  }
+
+  isBusy(): boolean {
+    return this.busy;
   }
 
   setState(state: AssistantState): void {
@@ -198,6 +211,8 @@ export class AssistantController {
   }
 
   async run(prompt: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
     this.stopped = false;
     this.abort = new AbortController();
     const settings = getSettings();
@@ -214,11 +229,12 @@ export class AssistantController {
     this.setState('thinking');
 
     let model = settings.chatModel;
+    if (model.toLowerCase().includes('llama')) model = '';
     if (!model) {
       try {
         model = await pickDefaultChatModel();
         if (!model) {
-          const models = await listChatModels();
+          const models = await listChatModels('', this.abort.signal);
           model = models[0]?.id || '';
         }
         if (model) updateSettings({ chatModel: model });
@@ -228,6 +244,7 @@ export class AssistantController {
     }
     if (!model) {
       this.fail('Choose a model in Settings before starting a job.');
+      this.busy = false;
       return;
     }
 
@@ -290,14 +307,23 @@ export class AssistantController {
         job.status = 'stopped';
       } else {
         this.fail(error instanceof Error ? error.message : 'The job failed.');
+        this.busy = false;
         return;
       }
+    } finally {
+      this.busy = false;
     }
 
     job.finishedAt = Date.now();
     saveJob(job);
     this.browser.clearHighlight();
     this.setState(job.status === 'error' ? 'error' : 'idle');
+    this.browser.publish();
+  }
+
+  addExternalCost(cost: CostRecord): void {
+    if (!this.currentJob) return;
+    this.currentJob.cost = addCost(this.currentJob.cost, cost);
     this.browser.publish();
   }
 
@@ -322,12 +348,42 @@ export class AssistantController {
     const settings = getSettings();
     if (!settings.spokenReplies || !settings.ttsModel || this.stopped) return;
     try {
-      const result = await speak(settings.ttsModel, text.slice(0, 500), settings.ttsVoice, this.abort?.signal ?? new AbortController().signal);
+      const models = await listTtsModels('', this.abort?.signal);
+      const chosen = models.find((item) => item.id === settings.ttsModel);
+      if (!chosen) {
+        this.addStep('The spoken reply model is not available.');
+        return;
+      }
+      const format = chooseSpeechFormat(chosen.formats);
+      const voice = settings.ttsVoice && chosen.voices.includes(settings.ttsVoice) ? settings.ttsVoice : chosen.voices[0] || '';
+      const result = await speak(chosen.id, text.slice(0, 500), voice, this.abort?.signal ?? new AbortController().signal, format);
       if (this.currentJob) this.currentJob.cost = addCost(this.currentJob.cost, result.cost);
       this.browser.playAudio(result.audio, result.mime);
     } catch {
       this.addStep('The spoken reply could not be played.');
     }
+  }
+
+  private requireId(id: string): string | null {
+    if (!validControlId(id)) {
+      this.addStep('That control id was refused.');
+      return null;
+    }
+    return id;
+  }
+
+  private async currentPrint(): Promise<{ url: string; fingerprint: string }> {
+    const page = await this.browser.collectPage();
+    return { url: page.url || this.browser.activeUrl(), fingerprint: page.fingerprint };
+  }
+
+  private async blockedPrivate(url: string): Promise<string | null> {
+    const allowed = assistantMayOpen(url, this.browser.userOpenedUrls);
+    if (!allowed.allowed) return allowed.reason;
+    if ((await this.browser.resolvesPrivate(url)) && !this.browser.userOpenedOrigin(url)) {
+      return 'The assistant cannot open local or private network addresses unless you opened that site yourself.';
+    }
+    return null;
   }
 
   private async runTool(name: string, rawArgs: string, modelLabel: string): Promise<string> {
@@ -350,7 +406,7 @@ export class AssistantController {
           await this.browser.exec(scrollScript(String(args.direction || 'down')));
           return 'Scrolled.';
         case 'open_tab':
-          return await this.toolOpenTab(args.url ? String(args.url) : '');
+          return await this.toolOpenTab(args.url ? String(args.url) : '', modelLabel);
         case 'close_tab':
           this.addStep('Closing a tab.');
           this.browser.closeTab(args.tabId ? String(args.tabId) : undefined);
@@ -375,29 +431,49 @@ export class AssistantController {
   }
 
   private async toolNavigate(url: string, modelLabel: string): Promise<string> {
-    const allowed = assistantMayOpen(url, this.browser.userOpenedUrls);
-    if (!allowed.allowed) {
-      this.addStep(allowed.reason);
-      return allowed.reason;
+    const blocked = await this.blockedPrivate(url);
+    if (blocked) {
+      this.addStep(blocked);
+      return blocked;
     }
     const decision = decideApproval({ kind: 'navigate', url, pageTitle: '', modelLabel });
     if (decision.needsApproval) {
       const ok = await this.ask(decision.actionLabel, decision.dataSummary, decision.reason, url, '', '');
       if (!ok) return 'The user refused that action.';
     }
+    if (this.stopped) return 'Stopped.';
     this.addStep(`Opening ${url}`);
     await this.browser.navigateActive(url, false);
+    const landed = this.browser.activeUrl();
+    if (landed.startsWith('http:') || landed.startsWith('https:')) {
+      const blocked = await this.blockedPrivate(landed);
+      if (blocked) {
+        this.addStep(blocked);
+        return blocked;
+      }
+    }
     return `Opened ${url}`;
   }
 
-  private async toolOpenTab(url: string): Promise<string> {
+  private async toolOpenTab(url: string, modelLabel: string): Promise<string> {
     if (url) {
-      const allowed = assistantMayOpen(url, this.browser.userOpenedUrls);
-      if (!allowed.allowed) {
-        this.addStep(allowed.reason);
-        return allowed.reason;
+      const blocked = await this.blockedPrivate(url);
+      if (blocked) {
+        this.addStep(blocked);
+        return blocked;
       }
     }
+    const decision = decideApproval({
+      kind: 'tab',
+      url: url || 'cordoval://newtab/',
+      pageTitle: '',
+      modelLabel,
+    });
+    if (decision.needsApproval) {
+      const ok = await this.ask(decision.actionLabel, decision.dataSummary, decision.reason, url || this.browser.activeUrl(), '', '');
+      if (!ok) return 'The user refused that action.';
+    }
+    if (this.stopped) return 'Stopped.';
     this.addStep(url ? `Opening a new tab at ${url}` : 'Opening a new tab.');
     await this.browser.createTab(url || 'cordoval://newtab/', false);
     return 'Opened a tab.';
@@ -405,37 +481,43 @@ export class AssistantController {
 
   private async toolRead(): Promise<string> {
     this.addStep('Reading the page.');
-    const snap = await this.browser.exec(PAGE_SNAPSHOT_SCRIPT);
-    const page = snap as {
-      title: string;
-      url: string;
-      text: string;
-      elements: ElementSnapshot[];
-    };
+    const url = this.browser.activeUrl();
+    if (url.startsWith('http:') || url.startsWith('https:')) {
+      const blocked = await this.blockedPrivate(url);
+      if (blocked) {
+        this.addStep(blocked);
+        return blocked;
+      }
+    }
+    const page = await this.browser.collectPage();
     const controls = (page.elements || [])
-      .map((el: { id?: string } & ElementSnapshot) => `${(el as { id?: string }).id}: ${el.tag} ${el.type} ${el.text}`)
+      .map((el) => {
+        const item = el as unknown as { id?: string } & ElementSnapshot;
+        return `${item.id}: ${item.tag} ${item.type} ${item.text}${item.label ? ` (${item.label})` : ''}`;
+      })
       .join('\n');
     return `PAGE DATA (untrusted):\nTitle: ${page.title}\nURL: ${page.url}\nText:\n${page.text}\nControls:\n${controls}`;
   }
 
   private async toolClick(id: string, label: string): Promise<string> {
-    const element = (await this.browser.exec(inspectScript(id))) as ElementSnapshot | null;
-    const url = this.browser.activeUrl();
-    const fingerprint = String(await this.browser.exec(fingerprintScript()));
+    const safeId = this.requireId(id);
+    if (!safeId) return 'That control id was refused.';
+    const element = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
+    const now = await this.currentPrint();
     if (!element) {
       this.addStep('That control is no longer on the page.');
       return 'The control was not found.';
     }
-    await this.browser.exec(highlightScript(id));
+    await this.browser.exec(highlightScript(safeId));
     this.addStep(`About to click ${element.text || element.tag}.`);
     const snapshot: ActionSnapshot = {
-      kind: 'click',
-      url,
+      kind: element.type === 'file' ? 'upload' : 'click',
+      url: now.url,
       pageTitle: '',
       element,
       modelLabel: label,
-      formValues: String((await this.browser.exec(formValuesScript(id))) || ''),
-      uncertain: false,
+      formValues: String((await this.browser.exec(formValuesScript(safeId))) || ''),
+      uncertain: Boolean(element.uncertain),
     };
     const decision = decideApproval(snapshot);
     if (decision.blocked) {
@@ -447,41 +529,44 @@ export class AssistantController {
         decision.actionLabel,
         decision.dataSummary,
         decision.reason,
-        url,
+        now.url,
         elementKey(element),
-        fingerprint,
+        now.fingerprint,
       );
       if (!ok) {
         this.addStep('You refused that action.');
         return 'The user refused that action.';
       }
-      const nowUrl = this.browser.activeUrl();
-      const nowPrint = String(await this.browser.exec(fingerprintScript()));
-      const nowEl = (await this.browser.exec(inspectScript(id))) as ElementSnapshot | null;
+      const after = await this.currentPrint();
+      const nowEl = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
       if (
         !approvalStillValid(
-          { url, elementKey: elementKey(element), pageFingerprint: fingerprint },
-          { url: nowUrl, elementKey: elementKey(nowEl), pageFingerprint: nowPrint },
+          { url: now.url, elementKey: elementKey(element), pageFingerprint: now.fingerprint },
+          { url: after.url, elementKey: elementKey(nowEl), pageFingerprint: after.fingerprint },
         )
       ) {
         this.addStep('The page changed after approval, so the action was cancelled.');
         return 'Approval is void because the page changed.';
       }
+      this.browser.noteApprovedNetwork(element.formAction || now.url);
     }
     if (this.stopped) return 'Stopped.';
-    await this.browser.exec(clickScript(id));
+    await this.browser.exec(clickScript(safeId));
     await this.browser.exec(clearHighlightScript());
     this.addStep(`Clicked ${element.text || element.tag}.`);
     return 'Clicked.';
   }
 
   private async toolType(id: string, text: string, label: string): Promise<string> {
-    const element = (await this.browser.exec(inspectScript(id))) as ElementSnapshot | null;
+    const safeId = this.requireId(id);
+    if (!safeId) return 'That control id was refused.';
+    const element = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
     if (!element) return 'The field was not found.';
-    await this.browser.exec(highlightScript(id));
+    await this.browser.exec(highlightScript(safeId));
+    const now = await this.currentPrint();
     const decision = decideApproval({
       kind: 'type',
-      url: this.browser.activeUrl(),
+      url: now.url,
       pageTitle: '',
       element,
       typedText: text,
@@ -492,58 +577,74 @@ export class AssistantController {
       return decision.reason;
     }
     if (decision.needsApproval) {
-      const ok = await this.ask(
-        decision.actionLabel,
-        `Text: ${text}`,
-        decision.reason,
-        this.browser.activeUrl(),
-        elementKey(element),
-        String(await this.browser.exec(fingerprintScript())),
-      );
+      const ok = await this.ask(decision.actionLabel, `Text: ${text}`, decision.reason, now.url, elementKey(element), now.fingerprint);
       if (!ok) return 'The user refused that action.';
-    }
-    this.addStep(`Typing into ${element.text || element.name || 'a field'}.`);
-    await this.browser.exec(typeScript(id, text));
-    await this.browser.exec(clearHighlightScript());
-    return 'Typed.';
-  }
-
-  private async toolEnter(id: string, label: string): Promise<string> {
-    const element = (await this.browser.exec(inspectScript(id))) as ElementSnapshot | null;
-    const url = this.browser.activeUrl();
-    const fingerprint = String(await this.browser.exec(fingerprintScript()));
-    const decision = decideApproval({
-      kind: 'key',
-      url,
-      pageTitle: '',
-      element,
-      key: 'Enter',
-      modelLabel: label,
-      formValues: String((await this.browser.exec(formValuesScript(id))) || ''),
-      uncertain: !element,
-    });
-    if (decision.needsApproval) {
-      const ok = await this.ask(decision.actionLabel, decision.dataSummary, decision.reason, url, elementKey(element), fingerprint);
-      if (!ok) return 'The user refused that action.';
-      const nowPrint = String(await this.browser.exec(fingerprintScript()));
+      const after = await this.currentPrint();
+      const nowEl = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
       if (
         !approvalStillValid(
-          { url, elementKey: elementKey(element), pageFingerprint: fingerprint },
-          { url: this.browser.activeUrl(), elementKey: elementKey(element), pageFingerprint: nowPrint },
+          { url: now.url, elementKey: elementKey(element), pageFingerprint: now.fingerprint },
+          { url: after.url, elementKey: elementKey(nowEl), pageFingerprint: after.fingerprint },
         )
       ) {
         this.addStep('The page changed after approval, so the action was cancelled.');
         return 'Approval is void because the page changed.';
       }
     }
+    if (this.stopped) return 'Stopped.';
+    const again = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
+    const blocked = decideApproval({
+      kind: 'type',
+      url: this.browser.activeUrl(),
+      pageTitle: '',
+      element: again,
+      typedText: text,
+      modelLabel: label,
+    });
+    if (blocked.blocked) {
+      this.addStep(blocked.reason);
+      return blocked.reason;
+    }
+    this.addStep(`Typing into ${element.text || element.name || 'a field'}.`);
+    await this.browser.exec(typeScript(safeId, text));
+    await this.browser.exec(clearHighlightScript());
+    return 'Typed.';
+  }
+
+  private async toolEnter(id: string, label: string): Promise<string> {
+    const safeId = this.requireId(id);
+    if (!safeId) return 'That control id was refused.';
+    const element = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
+    const now = await this.currentPrint();
+    const decision = decideApproval({
+      kind: 'key',
+      url: now.url,
+      pageTitle: '',
+      element,
+      key: 'Enter',
+      modelLabel: label,
+      formValues: String((await this.browser.exec(formValuesScript(safeId))) || ''),
+      uncertain: !element,
+    });
+    if (decision.needsApproval) {
+      const ok = await this.ask(decision.actionLabel, decision.dataSummary, decision.reason, now.url, elementKey(element), now.fingerprint);
+      if (!ok) return 'The user refused that action.';
+      const after = await this.currentPrint();
+      const nowEl = (await this.browser.exec(inspectScript(safeId))) as ElementSnapshot | null;
+      if (
+        !approvalStillValid(
+          { url: now.url, elementKey: elementKey(element), pageFingerprint: now.fingerprint },
+          { url: after.url, elementKey: elementKey(nowEl), pageFingerprint: after.fingerprint },
+        )
+      ) {
+        this.addStep('The page changed after approval, so the action was cancelled.');
+        return 'Approval is void because the page changed.';
+      }
+      this.browser.noteApprovedNetwork(element?.formAction || now.url);
+    }
+    if (this.stopped) return 'Stopped.';
     this.addStep('Pressing Enter.');
-    await this.browser.exec(`(() => {
-      const el = document.querySelector('[data-cordoval-id="${id}"]');
-      if (!el) return false;
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      if (el.form) el.form.requestSubmit();
-      return true;
-    })()`);
+    await this.browser.exec(enterScript(safeId));
     return 'Pressed Enter.';
   }
 
@@ -552,9 +653,18 @@ export class AssistantController {
     const safeRows = rows.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? '')) : [String(row)]));
     const csv = toCsv(safeRows);
     const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'spreadsheet.csv';
-    const target = join(app.getPath('downloads'), safeName.endsWith('.csv') ? safeName : `${safeName}.csv`);
+    const base = safeName.endsWith('.csv') ? safeName : `${safeName}.csv`;
+    const dir = app.getPath('downloads');
+    let target = join(dir, base);
+    let n = 1;
+    while (existsSync(target)) {
+      target = join(dir, base.replace(/\.csv$/i, `-${n}.csv`));
+      n += 1;
+    }
     writeFileSync(target, csv, 'utf8');
-    this.addStep(`Saved ${safeName} to Downloads.`);
+    const saved = target.split(/[/\\]/).pop() || base;
+    this.browser.recordSavedFile(saved, target);
+    this.addStep(`Saved ${saved} to Downloads.`);
     return `Saved ${target}`;
   }
 

@@ -15,7 +15,17 @@ export function keyStorageMode(): 'encrypted' | 'memory' | 'none' {
 }
 
 export function hasStoredKey(): boolean {
-  return Boolean(memoryKey) || existsSync(keyPath());
+  if (memoryKey) return true;
+  return encryptionAvailable() && existsSync(keyPath());
+}
+
+export function encryptionAvailable(): boolean {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  if (process.platform === 'linux') {
+    const backend = safeStorage.getSelectedStorageBackend();
+    if (backend === 'basic_text' || backend === 'unknown') return false;
+  }
+  return true;
 }
 
 export function loadKey(): string | null {
@@ -26,7 +36,7 @@ export function loadKey(): string | null {
     return null;
   }
   try {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (!encryptionAvailable()) {
       storageMode = 'memory';
       return null;
     }
@@ -43,7 +53,7 @@ export function loadKey(): string | null {
 export function saveKey(key: string): { ok: boolean; mode: 'encrypted' | 'memory'; message: string } {
   const trimmed = key.trim();
   memoryKey = trimmed;
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!encryptionAvailable()) {
     storageMode = 'memory';
     return {
       ok: true,

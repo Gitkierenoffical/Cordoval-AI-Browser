@@ -2,8 +2,6 @@ import { app, ipcMain, protocol, session, type IpcMainInvokeEvent } from 'electr
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildBackup } from '../shared/logic/backup';
-import { readyMadePrompt } from './assistant';
 import { BrowserController, installAppMenu } from './browser';
 import { clearKey, saveKey } from './keystore';
 import { listChatModels, listSttModels, listTtsModels, pickDefaultChatModel, testKey, transcribe, OpenRouterError } from './openrouter';
@@ -146,6 +144,9 @@ function registerIpc(): void {
     if (!getSettings().firstUseAccepted) {
       return { ok: false, message: 'Please read and accept the first-use notice first.' };
     }
+    if (browser.jobRunning || browser.assistant.isBusy()) {
+      return { ok: false, message: 'A job is already running. Stop it before starting another.' };
+    }
     browser.jobRunning = true;
     browser.assistant.run(String(payload.prompt || '')).finally(() => {
       browser.jobRunning = false;
@@ -153,14 +154,8 @@ function registerIpc(): void {
     });
     return { ok: true };
   }, true);
-  handle('job:ready', async (_e, payload) => {
-    const prompt = readyMadePrompt(String(payload.kind || 'research'));
-    browser.window?.webContents.send('job:prefill', prompt);
-    return prompt;
-  });
   handle('job:stop', () => {
-    browser.assistant.stop();
-    browser.jobRunning = false;
+    browser.stopEverything();
     return true;
   }, true);
 
@@ -174,7 +169,10 @@ function registerIpc(): void {
         format = 'wav';
       }
       const settings = getSettings();
-      const result = await transcribe(settings.sttModel || 'openai/whisper-1', data, format, new AbortController().signal);
+      browser.transcribeAbort?.abort();
+      browser.transcribeAbort = new AbortController();
+      const result = await transcribe(settings.sttModel || 'openai/whisper-1', data, format, browser.transcribeAbort.signal);
+      browser.assistant.addExternalCost(result.cost);
       return { ok: true, text: result.text, cost: result.cost };
     } catch (error) {
       const message = error instanceof OpenRouterError ? error.message : 'Speech could not be transcribed.';
@@ -194,10 +192,6 @@ function registerIpc(): void {
   handle('backup:load', () => browser.loadBackup(), true);
   handle('history:open', (_e, payload) => browser.navigateActive(String(payload.url), true), true);
   handle('external:open', (_e, payload) => browser.openExternal(String(payload.url)), true);
-  handle('ui:settings', () => {
-    browser.window?.webContents.send('ui:open-settings');
-    return true;
-  });
   handle('ui:panel', (_e, payload) => {
     browser.chromePanelOpen = Boolean(payload?.open);
     browser.layout();
@@ -243,6 +237,7 @@ function registerIpc(): void {
 
   handle('first-use:accept', () => {
     updateSettings({ firstUseAccepted: true });
+    browser.layout();
     browser.publish();
     return true;
   }, true);
@@ -257,15 +252,32 @@ function registerIpc(): void {
     } catch (error) {
       probe = error instanceof Error ? error.message : 'probe failed';
     }
+    const { existsSync, readdirSync, readFileSync: readDisk } = await import('node:fs');
+    const { userDataDir } = await import('./paths');
+    const keyFile = `${userDataDir()}/openrouter-key.bin`;
+    const files = existsSync(userDataDir()) ? readdirSync(userDataDir()) : [];
+    const diskText = files
+      .filter((name) => name.endsWith('.json') || name.endsWith('.log') || name.endsWith('.txt'))
+      .map((name) => {
+        try {
+          return readDisk(`${userDataDir()}/${name}`, 'utf8');
+        } catch {
+          return '';
+        }
+      })
+      .join('\n');
     return {
-      hasKeyFieldInRendererApi: false,
       keyStorage: browser.publicState().keyStorage,
       hasKey: browser.publicState().hasKey,
+      keyFileExists: existsSync(keyFile),
+      diskHasKey: diskText.includes('test-key'),
       base: openRouterBase(),
       probe,
       envBase: process.env.CORDOVAL_OPENROUTER_BASE || '',
-      zoom: browser.zoom,
+      zoom: browser.activeTab()?.zoom || browser.zoom,
       findMatches: browser.findMatches,
+      jobRunning: browser.jobRunning,
+      overlayOpen: browser.overlayVisible(),
       downloads: browser.downloads.map((item) => ({ filename: item.filename, state: item.state })),
     };
   }, true);
@@ -273,4 +285,3 @@ function registerIpc(): void {
 
 void pathToFileURL;
 void assetsDir;
-void buildBackup;

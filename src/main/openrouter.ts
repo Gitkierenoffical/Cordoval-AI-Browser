@@ -1,4 +1,5 @@
-import { chooseDefaultModel, filterChatModels, filterVoiceModels, isFreeModel, type RawModel } from '../shared/logic/models';
+import { chooseDefaultModel, filterChatModels, filterVoiceModels, isFreeModel, mentionsLlama, type RawModel } from '../shared/logic/models';
+import { chooseSpeechFormat, speechMime } from '../shared/logic/speech';
 import { readCost } from '../shared/logic/cost';
 import type { CostRecord, ModelChoice, VoiceModelChoice } from '../shared/types';
 import { getKeyForMainProcess } from './keystore';
@@ -71,8 +72,14 @@ export async function testKey(signal?: AbortSignal): Promise<{ ok: boolean; mess
   return { ok: true, message: 'The key works.' };
 }
 
-export async function listChatModels(query = ''): Promise<ModelChoice[]> {
-  const response = await request('/api/v1/models', { method: 'GET' }, false);
+function refuseLlama(model: string): void {
+  if (mentionsLlama(model, model)) {
+    throw new OpenRouterError('llama', 'Llama models are not used in Cordoval AI Browser.');
+  }
+}
+
+export async function listChatModels(query = '', signal?: AbortSignal): Promise<ModelChoice[]> {
+  const response = await request('/api/v1/models', { method: 'GET' }, false, signal);
   if (!response.ok) throw mapStatus(response.status, await response.text());
   const json = (await response.json()) as { data?: RawModel[] };
   return filterChatModels(json.data ?? [], false, query).map((model) => ({
@@ -89,29 +96,50 @@ export async function pickDefaultChatModel(): Promise<string> {
   return chooseDefaultModel(filterChatModels(json.data ?? [], false));
 }
 
-export async function listSttModels(query = ''): Promise<ModelChoice[]> {
-  const response = await request('/api/v1/audio/transcriptions/models', { method: 'GET' }, false);
+export async function listSttModels(query = '', signal?: AbortSignal): Promise<ModelChoice[]> {
+  const response = await request('/api/v1/audio/transcriptions/models', { method: 'GET' }, false, signal);
   if (!response.ok) throw mapStatus(response.status, await response.text());
   const json = (await response.json()) as { data?: { id?: string; name?: string }[] };
   return filterVoiceModels(json.data ?? [], query);
 }
 
-export async function listTtsModels(query = ''): Promise<VoiceModelChoice[]> {
-  const response = await request('/api/v1/audio/speech/models', { method: 'GET' }, false);
+export async function listTtsModels(query = '', signal?: AbortSignal): Promise<VoiceModelChoice[]> {
+  const response = await request('/api/v1/audio/speech/models', { method: 'GET' }, false, signal);
   if (!response.ok) throw mapStatus(response.status, await response.text());
   const json = (await response.json()) as {
     data?: {
       id?: string;
       name?: string;
-      output_modalities?: { type?: string; supported_parameters?: { voice?: { values?: string[] } } }[];
+      output_modalities?: { type?: string; supported_parameters?: { voice?: { values?: string[] }; response_format?: { values?: string[] } } }[];
     }[];
   };
   return filterVoiceModels(json.data ?? [], query).map((model) => {
     const raw = (json.data ?? []).find((item) => item.id === model.id);
     const speech = raw?.output_modalities?.find((item) => item.type === 'speech');
     const voices = speech?.supported_parameters?.voice?.values ?? [];
-    return { ...model, voices };
+    const formats = speech?.supported_parameters?.response_format?.values ?? [];
+    return { ...model, voices, formats };
   });
+}
+
+export { chooseSpeechFormat, speechMime };
+
+export function pcmToWav(pcm: Buffer, sampleRate = 24000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.from(Buffer.concat([header, pcm]));
 }
 
 export interface ChatMessage {
@@ -138,6 +166,7 @@ export async function chat(
   tools: unknown[],
   signal: AbortSignal,
 ): Promise<ChatResult> {
+  refuseLlama(model);
   const response = await request(
     '/api/v1/chat/completions',
     {
@@ -169,6 +198,7 @@ export async function transcribe(
   format: string,
   signal: AbortSignal,
 ): Promise<{ text: string; cost: CostRecord }> {
+  refuseLlama(model);
   const response = await request(
     '/api/v1/audio/transcriptions',
     {
@@ -192,11 +222,13 @@ export async function speak(
   input: string,
   voice: string,
   signal: AbortSignal,
+  format = 'mp3',
 ): Promise<{ audio: Buffer; mime: string; cost: CostRecord }> {
+  refuseLlama(model);
   const body: Record<string, string> = {
     model,
     input,
-    response_format: 'mp3',
+    response_format: format,
   };
   if (voice) body.voice = voice;
   const response = await request(
@@ -206,10 +238,15 @@ export async function speak(
     signal,
   );
   if (!response.ok) throw mapStatus(response.status, await response.text());
-  const audio = Buffer.from(await response.arrayBuffer());
+  let audio = Buffer.from(await response.arrayBuffer());
+  if (format === 'pcm') audio = pcmToWav(audio);
+  const headerCost = response.headers.get('x-usage-cost') || response.headers.get('x-openrouter-cost');
+  const cost = headerCost && Number.isFinite(Number(headerCost))
+    ? { known: true, usd: Number(headerCost), note: '' }
+    : { known: false, usd: null, note: 'Speech cost was not available in the audio reply.' };
   return {
     audio,
-    mime: 'audio/mpeg',
-    cost: { known: false, usd: null, note: 'Speech cost was not available in the audio reply.' },
+    mime: speechMime(format),
+    cost,
   };
 }

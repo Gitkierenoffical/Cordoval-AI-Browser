@@ -13,7 +13,9 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
-import { pageLooksBlocked, normaliseAddress } from '../shared/logic/urls';
+import { assistantMayOpen, isPrivateHost, pageLooksBlocked, normaliseAddress } from '../shared/logic/urls';
+import { decideApproval, isExecutableName } from '../shared/logic/approval';
+import { lookup } from 'node:dns/promises';
 import type {
   ApprovalRequest,
   DownloadItem,
@@ -50,6 +52,7 @@ interface Tab {
   url: string;
   favicon?: string;
   loading: boolean;
+  zoom: number;
 }
 
 export class BrowserController {
@@ -65,6 +68,12 @@ export class BrowserController {
   findMatches = 0;
   chromePanelOpen = false;
   zoom = 1;
+  approvedNetwork: { url: string; until: number } | null = null;
+  overlayQueue: OverlayPayload[] = [];
+  overlayBusy = false;
+  speechStop = 0;
+  transcribeAbort: AbortController | null = null;
+  overlayEpoch = 0;
   material: 'acrylic' | 'mica' | 'fallback' = 'fallback';
   overlayWaiters = new Map<string, (value: string) => void>();
   jobRunning = false;
@@ -132,8 +141,92 @@ export class BrowserController {
   hardenUi(contents: WebContents): void {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event, url) => {
-      if (!url.startsWith('file:') && !url.startsWith('cordoval:')) event.preventDefault();
+      const appPage = url.startsWith('file:') && url.includes('/renderer/') && url.endsWith('.html');
+      if (!appPage && !url.startsWith('cordoval:')) event.preventDefault();
     });
+  }
+
+  async resolvesPrivate(raw: string): Promise<boolean> {
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+      if (isPrivateHost(url.hostname)) return true;
+      const found = await lookup(url.hostname, { all: true });
+      return found.some((item) => isPrivateHost(item.address));
+    } catch {
+      return false;
+    }
+  }
+
+  userOpenedOrigin(raw: string): boolean {
+    try {
+      const origin = new URL(raw).origin;
+      return [...this.userOpenedUrls].some((item) => {
+        try {
+          return new URL(item).origin === origin;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  noteApprovedNetwork(url: string): void {
+    this.approvedNetwork = { url, until: Date.now() + 15000 };
+  }
+
+  consumeApprovedNetwork(url: string): boolean {
+    if (!this.approvedNetwork || Date.now() > this.approvedNetwork.until) return false;
+    const approved = this.approvedNetwork.url;
+    try {
+      const left = new URL(url);
+      const right = new URL(approved);
+      if (left.origin === right.origin && left.pathname === right.pathname) {
+        this.approvedNetwork = null;
+        return true;
+      }
+    } catch {
+      if (url === approved) {
+        this.approvedNetwork = null;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  stopEverything(): void {
+    this.assistant.stop();
+    this.jobRunning = false;
+    this.approvedNetwork = null;
+    for (const [id, waiter] of this.overlayWaiters) {
+      waiter('deny');
+      this.overlayWaiters.delete(id);
+    }
+    this.overlayQueue = [];
+    this.overlayBusy = false;
+    this.overlayEpoch += 1;
+    this.currentApproval = null;
+    this.hideOverlay();
+    this.window?.webContents.send('audio:stop');
+    this.transcribeAbort?.abort();
+    this.transcribeAbort = null;
+    this.activeTab()?.view.webContents.stop();
+    this.publish();
+  }
+
+  recordSavedFile(filename: string, path: string): void {
+    this.downloads.unshift({
+      id: randomUUID(),
+      filename,
+      url: path,
+      received: 1,
+      total: 1,
+      state: 'completed',
+      path,
+    });
+    this.publish();
   }
 
   installSession(ses: Session): void {
@@ -160,11 +253,12 @@ export class BrowserController {
       this.overlayWaiters.set(id, (value) => callback(value === 'allow'));
     });
 
-    ses.on('will-download', (_event, item) => {
+    ses.on('will-download', (event, item) => {
       const id = randomUUID();
+      const filename = item.getFilename();
       const record: DownloadItem = {
         id,
-        filename: item.getFilename(),
+        filename,
         url: item.getURL(),
         received: 0,
         total: item.getTotalBytes(),
@@ -172,8 +266,42 @@ export class BrowserController {
       };
       this.downloads.unshift(record);
       this.downloadMap.set(id, item);
-      if (isTestMode()) {
-        item.setSavePath(join(app.getPath('downloads'), item.getFilename()));
+      const needsAsk = isExecutableName(filename) || this.jobRunning;
+      if (needsAsk) {
+        item.pause();
+        const decision = decideApproval({
+          kind: 'download',
+          url: item.getURL(),
+          pageTitle: '',
+          downloadName: filename,
+          uncertain: !filename,
+        });
+        if (decision.needsApproval || isExecutableName(filename) || this.jobRunning) {
+          const approvalId = randomUUID();
+          this.assistant.setState('waiting');
+          void this.showOverlay({
+            kind: 'approval',
+            title: 'Approval needed',
+            body: 'This download needs your approval.',
+            detail: `${filename}\n${item.getURL()}`,
+            confirmLabel: 'Download once',
+            cancelLabel: 'Cancel',
+            approval: { id: approvalId, site: item.getURL(), action: 'Download a file', data: filename, reason: 'Download' },
+          });
+          this.overlayWaiters.set(approvalId, (value) => {
+            if (value === 'allow') {
+              if (isTestMode()) item.setSavePath(join(app.getPath('downloads'), filename));
+              item.resume();
+            } else {
+              item.cancel();
+            }
+          });
+        } else {
+          item.resume();
+        }
+      }
+      if (isTestMode() && !needsAsk) {
+        item.setSavePath(join(app.getPath('downloads'), filename));
       }
       item.on('updated', () => {
         record.received = item.getReceivedBytes();
@@ -189,33 +317,45 @@ export class BrowserController {
     });
 
     ses.webRequest.onBeforeRequest((details, callback) => {
-      if (!this.jobRunning) {
-        callback({});
-        return;
-      }
       const method = (details.method || 'GET').toUpperCase();
-      if (method !== 'GET' && method !== 'HEAD' && details.resourceType === 'mainFrame') {
-        const id = randomUUID();
-        this.assistant.setState('waiting');
-        this.showOverlay({
-          kind: 'approval',
-          title: 'Approval needed',
-          body: 'A page is trying to send data while the assistant is working.',
-          detail: `${method} ${details.url}`,
-          confirmLabel: 'Allow once',
-          cancelLabel: 'Block',
-          approval: {
-            id,
-            site: details.url,
-            action: `${method} request`,
-            data: details.url,
-            reason: 'A form or page tried to send data during the job.',
-          },
-        });
-        this.overlayWaiters.set(id, (value) => callback(value === 'allow' ? {} : { cancel: true }));
-        return;
-      }
-      callback({});
+      const finish = (allow: boolean) => callback(allow ? {} : { cancel: true });
+      void (async () => {
+        if (this.jobRunning && (await this.resolvesPrivate(details.url)) && !this.userOpenedOrigin(details.url)) {
+          finish(false);
+          return;
+        }
+        if (!this.jobRunning) {
+          finish(true);
+          return;
+        }
+        const watched = ['mainFrame', 'subFrame', 'xhr', 'fetch', 'ping', 'cspReport', 'other'];
+        if (method !== 'GET' && method !== 'HEAD' && watched.includes(details.resourceType)) {
+          if (this.consumeApprovedNetwork(details.url)) {
+            finish(true);
+            return;
+          }
+          const id = randomUUID();
+          this.assistant.setState('waiting');
+          void this.showOverlay({
+            kind: 'approval',
+            title: 'Approval needed',
+            body: 'A page is trying to send data while the assistant is working.',
+            detail: `${method} ${details.url}`,
+            confirmLabel: 'Allow once',
+            cancelLabel: 'Block',
+            approval: {
+              id,
+              site: details.url,
+              action: `${method} request`,
+              data: details.url,
+              reason: 'A form or page tried to send data during the job.',
+            },
+          });
+          this.overlayWaiters.set(id, (value) => finish(value === 'allow'));
+          return;
+        }
+        finish(true);
+      })();
     });
   }
 
@@ -231,7 +371,8 @@ export class BrowserController {
     for (const tab of this.tabs) {
       const active = tab.id === this.activeTabId;
       const isNewTab = tab.url.startsWith('cordoval://newtab') || tab.url.includes('newtab.html');
-      tab.view.setVisible(active && !isNewTab && !this.chromePanelOpen && !this.overlayVisible());
+      const firstUse = !getSettings().firstUseAccepted;
+      tab.view.setVisible(active && !isNewTab && !this.chromePanelOpen && !this.overlayVisible() && !firstUse);
       if (active) tab.view.setBounds({ x, y, width: w, height: h });
     }
     if (this.overlay && this.overlayVisible()) {
@@ -263,6 +404,12 @@ export class BrowserController {
 
   async showOverlay(payload: OverlayPayload): Promise<void> {
     if (!this.window) return;
+    if (this.overlayBusy) {
+      this.overlayQueue.push(payload);
+      return;
+    }
+    this.overlayBusy = true;
+    const epoch = this.overlayEpoch;
     if (!payload.still) {
       const tab = this.activeTab();
       if (tab && !tab.url.startsWith('cordoval://') && !tab.url.includes('newtab.html')) {
@@ -274,7 +421,15 @@ export class BrowserController {
         }
       }
     }
+    if (epoch !== this.overlayEpoch) {
+      this.overlayBusy = false;
+      return;
+    }
     const view = await this.ensureOverlay();
+    if (epoch !== this.overlayEpoch) {
+      this.overlayBusy = false;
+      return;
+    }
     if (!this.window.contentView.children.includes(view)) {
       this.window.contentView.addChildView(view);
     }
@@ -289,7 +444,10 @@ export class BrowserController {
     if (this.window.contentView.children.includes(this.overlay)) {
       this.window.contentView.removeChildView(this.overlay);
     }
+    this.overlayBusy = false;
+    const next = this.overlayQueue.shift();
     this.layout();
+    if (next) void this.showOverlay(next);
   }
 
   currentApproval: ApprovalRequest | null = null;
@@ -332,7 +490,7 @@ export class BrowserController {
       },
     });
     const id = randomUUID();
-    const tab: Tab = { id, view, title: 'New tab', url, loading: true };
+    const tab: Tab = { id, view, title: 'New tab', url, loading: true, zoom: 1 };
     this.tabs.push(tab);
     this.window.contentView.addChildView(view);
     this.bindTab(tab);
@@ -347,13 +505,50 @@ export class BrowserController {
     const contents = tab.view.webContents;
     contents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('http:') || url.startsWith('https:')) {
-        void this.createTab(url, true);
+        void this.createTab(url, false);
       }
       return { action: 'deny' };
     });
     contents.on('will-navigate', (event, url) => {
       if (url.startsWith('file:') && !this.userOpenedUrls.has(url)) {
         event.preventDefault();
+        return;
+      }
+      if (this.jobRunning) {
+        try {
+          const parsed = new URL(url);
+          if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isPrivateHost(parsed.hostname) && !this.userOpenedOrigin(url)) {
+            event.preventDefault();
+          }
+        } catch {
+          // An unreadable address is left to the normal loader.
+        }
+      }
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!this.jobRunning) return;
+      try {
+        const parsed = new URL(url);
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isPrivateHost(parsed.hostname) && !this.userOpenedOrigin(url)) {
+          event.preventDefault();
+        }
+      } catch {
+        event.preventDefault();
+      }
+    });
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      const ctrl = input.control || input.meta;
+      if (input.key === 'Escape' && this.jobRunning) {
+        event.preventDefault();
+        this.stopEverything();
+        return;
+      }
+      if (!ctrl) return;
+      const key = input.key.toLowerCase();
+      if (key === 'l' || key === 't' || key === 'w' || key === 'r' || key === 'f' || key === 'h' || key === 'j' || key === '=' || key === '+' || key === '-' || key === '0') {
+        event.preventDefault();
+        this.window?.webContents.send('shortcut', { key, shift: input.shift });
       }
     });
     contents.on('page-title-updated', (_e, title) => {
@@ -412,7 +607,7 @@ export class BrowserController {
       });
       callback(false);
     });
-    contents.setZoomFactor(this.zoom);
+    contents.setZoomFactor(tab.zoom);
     contents.on('found-in-page', (_event, result) => {
       this.findMatches = result.matches;
     });
@@ -442,6 +637,8 @@ export class BrowserController {
   switchTab(id: string): void {
     if (!this.tabs.some((tab) => tab.id === id)) return;
     this.activeTabId = id;
+    const tab = this.activeTab();
+    this.zoom = tab?.zoom || 1;
     this.layout();
     this.publish();
   }
@@ -476,7 +673,73 @@ export class BrowserController {
   async exec(script: string): Promise<unknown> {
     const contents = this.activeTab()?.view.webContents;
     if (!contents) return null;
+    const frames = contents.mainFrame.framesInSubtree;
+    for (const frame of frames) {
+      try {
+        const result = await frame.executeJavaScript(script, true);
+        if (result !== null && result !== false && !(result && typeof result === 'object' && (result as { reason?: string }).reason === 'missing')) {
+          return result;
+        }
+      } catch {
+        // A cross-origin frame cannot be scripted.
+      }
+    }
     return contents.executeJavaScript(script, true);
+  }
+
+  async collectPage(): Promise<{ title: string; url: string; text: string; fingerprint: string; elements: Record<string, unknown>[] }> {
+    const contents = this.activeTab()?.view.webContents;
+    if (!contents) return { title: '', url: '', text: '', fingerprint: '', elements: [] };
+    const { snapshotScript, fingerprintScript } = await import('./page-tools');
+    let start = 0;
+    const elements: Record<string, unknown>[] = [];
+    const texts: string[] = [];
+    const prints: string[] = [];
+    let title = '';
+    let url = contents.getURL();
+    for (const [index, frame] of contents.mainFrame.framesInSubtree.entries()) {
+      try {
+        const part = (await frame.executeJavaScript(snapshotScript(start), true)) as {
+          title: string;
+          url: string;
+          text: string;
+          fingerprint: string;
+          elements: Record<string, unknown>[];
+          next: number;
+        };
+        if (index === 0) {
+          title = part.title;
+          url = part.url;
+        }
+        start = part.next;
+        for (const element of part.elements || []) elements.push({ ...element, frame: index });
+        texts.push(part.text || '');
+        prints.push(part.fingerprint || '');
+      } catch {
+        start += 1;
+        elements.push({
+          id: `c${start}`,
+          tag: 'iframe',
+          type: '',
+          name: '',
+          htmlId: '',
+          role: '',
+          text: 'A frame that could not be read',
+          label: '',
+          href: '',
+          formAction: '',
+          formMethod: '',
+          autocomplete: '',
+          inForm: false,
+          isSubmit: false,
+          inputMode: '',
+          frame: index,
+          uncertain: true,
+        });
+      }
+    }
+    const fingerprint = prints.join('||') || String(await this.exec(fingerprintScript()));
+    return { title, url, text: texts.join('\n'), fingerprint, elements };
   }
 
   clearHighlight(): void {
@@ -519,8 +782,13 @@ export class BrowserController {
   }
 
   setZoom(next: number): void {
-    this.zoom = Math.min(3, Math.max(0.5, next));
-    for (const tab of this.tabs) tab.view.webContents.setZoomFactor(this.zoom);
+    const tab = this.activeTab();
+    const zoom = Math.min(3, Math.max(0.5, next));
+    this.zoom = zoom;
+    if (tab) {
+      tab.zoom = zoom;
+      tab.view.webContents.setZoomFactor(zoom);
+    }
     this.publish();
   }
 
@@ -563,7 +831,7 @@ export class BrowserController {
       pendingApproval: this.currentApproval,
       jobs: getJobs(),
       findOpen: this.findOpen,
-      zoom: this.zoom,
+      zoom: this.activeTab()?.zoom || this.zoom,
       platform: process.platform,
       material: this.material,
     };
@@ -611,7 +879,12 @@ export class BrowserController {
     if (result.canceled || !result.filePaths[0]) return 'Cancelled.';
     const { readFileSync } = await import('node:fs');
     const { validateBackup } = await import('../shared/logic/backup');
-    const parsed = JSON.parse(readFileSync(result.filePaths[0], 'utf8'));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(result.filePaths[0], 'utf8'));
+    } catch {
+      return 'That backup file could not be read.';
+    }
     const checked = validateBackup(parsed);
     if (!checked.ok) return checked.error;
     const id = randomUUID();
@@ -635,7 +908,13 @@ export class BrowserController {
   }
 
   openExternal(url: string): void {
-    void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      void shell.openExternal(parsed.href);
+    } catch {
+      // Ignore addresses that are not ordinary web links.
+    }
   }
 
   clearHistory(): void {
