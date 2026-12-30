@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterChatModels, filterVoiceModels, mentionsLlama } from '../../src/shared/logic/models';
+import { chooseDefaultModel, filterChatModels, filterVoiceModels, isFreeModel, mentionsLlama } from '../../src/shared/logic/models';
 
 describe('model filter', () => {
   const models = [
@@ -28,5 +28,18 @@ describe('model filter', () => {
   it('requires image input when screenshots are used', () => {
     const ids = filterChatModels(models, true).map((model) => model.id);
     expect(ids).toEqual(['vision/tool']);
+  });
+
+  it('marks free models and chooses a current undated default', () => {
+    expect(isFreeModel({ id: 'google/gemma-4-31b-it:free', name: 'Gemma', pricing: { prompt: '0', completion: '0' } })).toBe(true);
+    expect(isFreeModel({ id: 'openai/gpt-4o-mini', name: 'GPT', pricing: { prompt: '0.1', completion: '0.2' } })).toBe(false);
+    const chosen = chooseDefaultModel([
+      { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'Dated', created: 99 },
+      { id: 'anthropic/claude-sonnet-5.6:batch', name: 'Batch', created: 98 },
+      { id: 'meta/llama-4', name: 'Llama', created: 97 },
+      { id: 'anthropic/claude-sonnet-5.6', name: 'Claude Sonnet 5.6', created: 50 },
+      { id: 'other/newer', name: 'Newer', created: 80 },
+    ]);
+    expect(chosen).toBe('anthropic/claude-sonnet-5.6');
   });
 });

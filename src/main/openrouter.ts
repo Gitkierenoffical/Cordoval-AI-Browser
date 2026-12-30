@@ -1,4 +1,4 @@
-import { filterChatModels, filterVoiceModels, type RawModel } from '../shared/logic/models';
+import { chooseDefaultModel, filterChatModels, filterVoiceModels, isFreeModel, type RawModel } from '../shared/logic/models';
 import { readCost } from '../shared/logic/cost';
 import type { CostRecord, ModelChoice, VoiceModelChoice } from '../shared/types';
 import { getKeyForMainProcess } from './keystore';
@@ -35,6 +35,13 @@ function mapStatus(status: number, body: string): OpenRouterError {
     return new OpenRouterError('no-credit', 'This OpenRouter account has no credit left.');
   }
   if (status === 429) {
+    const lower = body.toLowerCase();
+    if (lower.includes('free') && (lower.includes('limit') || lower.includes('daily') || lower.includes('quota'))) {
+      return new OpenRouterError(
+        'free-limit',
+        'This free model has reached its daily limit. Choose another model, or try again tomorrow.',
+      );
+    }
     return new OpenRouterError('rate-limit', 'OpenRouter asked the browser to slow down. Try again in a moment.');
   }
   return new OpenRouterError('provider', `OpenRouter returned an error (${status}). ${body.slice(0, 180)}`);
@@ -71,7 +78,15 @@ export async function listChatModels(query = ''): Promise<ModelChoice[]> {
   return filterChatModels(json.data ?? [], false, query).map((model) => ({
     id: model.id as string,
     name: model.name || (model.id as string),
+    free: isFreeModel(model),
   }));
+}
+
+export async function pickDefaultChatModel(): Promise<string> {
+  const response = await request('/api/v1/models', { method: 'GET' }, false);
+  if (!response.ok) throw mapStatus(response.status, await response.text());
+  const json = (await response.json()) as { data?: RawModel[] };
+  return chooseDefaultModel(filterChatModels(json.data ?? [], false));
 }
 
 export async function listSttModels(query = ''): Promise<ModelChoice[]> {

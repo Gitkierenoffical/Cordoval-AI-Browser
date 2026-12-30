@@ -20,6 +20,21 @@ const chatModels = {
       supported_parameters: ['temperature'],
       architecture: { input_modalities: ['text'] },
     },
+    {
+      id: 'example/helper:free',
+      name: 'Example helper (free)',
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text'] },
+      pricing: { prompt: '0', completion: '0' },
+    },
+    {
+      id: 'anthropic/claude-sonnet-5.6',
+      name: 'Claude Sonnet 5.6',
+      created: 90,
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text', 'image'] },
+      pricing: { prompt: '0.000002', completion: '0.00001' },
+    },
   ],
 };
 
@@ -48,6 +63,7 @@ function toolMessages(messages) {
 }
 
 function startMock(port = 0) {
+  const hits = { speech: 0, chat: 0 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/api/v1/key') {
@@ -74,12 +90,18 @@ function startMock(port = 0) {
       return json(res, 200, { text: 'Read the page title', usage: { cost: 0.0001 } });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/audio/speech') {
+      hits.speech += 1;
       res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
       res.end(Buffer.from([0xff, 0xfb, 0x90, 0x00]));
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/debug/hits') return json(res, 200, hits);
     if (req.method === 'POST' && url.pathname === '/api/v1/chat/completions') {
+      hits.chat += 1;
       const body = JSON.parse((await readBody(req)) || '{}');
+      if (String(body.model || '').endsWith(':free')) {
+        return json(res, 429, { error: { message: 'Daily free model limit reached' } });
+      }
       const messages = body.messages || [];
       const prompt = lastUser(messages);
       const tools = toolMessages(messages);
@@ -150,7 +172,7 @@ function startMock(port = 0) {
   return new Promise((resolve) => {
     server.listen(port, '127.0.0.1', () => {
       const address = server.address();
-      resolve({ server, port: address.port });
+      resolve({ server, port: address.port, hits });
     });
   });
 }

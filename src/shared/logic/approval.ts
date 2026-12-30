@@ -23,6 +23,7 @@ export interface ActionSnapshot {
   key?: string;
   modelLabel?: string;
   downloadName?: string;
+  formValues?: string;
   uncertain?: boolean;
 }
 
@@ -161,6 +162,7 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
       element?.formAction ? `Form action: ${element.formAction}` : '',
       method ? `Method: ${method.toUpperCase()}` : '',
       snapshot.typedText ? `Text: ${snapshot.typedText}` : '',
+      snapshot.formValues ? `Values:\n${snapshot.formValues}` : '',
       href ? `Link: ${href}` : '',
       text.trim() ? `Control: ${text.trim()}` : '',
     ].filter(Boolean);

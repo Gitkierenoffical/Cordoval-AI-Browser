@@ -47,6 +47,7 @@ interface Tab {
   view: WebContentsView;
   title: string;
   url: string;
+  favicon?: string;
   loading: boolean;
 }
 
@@ -169,6 +170,9 @@ export class BrowserController {
       };
       this.downloads.unshift(record);
       this.downloadMap.set(id, item);
+      if (isTestMode()) {
+        item.setSavePath(join(app.getPath('downloads'), item.getFilename()));
+      }
       item.on('updated', () => {
         record.received = item.getReceivedBytes();
         record.total = item.getTotalBytes();
@@ -257,6 +261,17 @@ export class BrowserController {
 
   async showOverlay(payload: OverlayPayload): Promise<void> {
     if (!this.window) return;
+    if (!payload.still) {
+      const tab = this.activeTab();
+      if (tab && !tab.url.startsWith('cordoval://') && !tab.url.includes('newtab.html')) {
+        try {
+          const image = await tab.view.webContents.capturePage();
+          payload = { ...payload, still: image.toDataURL() };
+        } catch {
+          // The page may already have gone.
+        }
+      }
+    }
     const view = await this.ensureOverlay();
     if (!this.window.contentView.children.includes(view)) {
       this.window.contentView.addChildView(view);
@@ -339,6 +354,10 @@ export class BrowserController {
     });
     contents.on('page-title-updated', (_e, title) => {
       tab.title = title || tab.title;
+      this.publish();
+    });
+    contents.on('page-favicon-updated', (_e, favicons) => {
+      tab.favicon = favicons[0];
       this.publish();
     });
     contents.on('did-start-loading', () => {
@@ -500,6 +519,7 @@ export class BrowserController {
         id: tab.id,
         title: tab.title,
         url: tab.url,
+        favicon: tab.favicon,
         loading: tab.loading,
         canGoBack: contents.navigationHistory.canGoBack(),
         canGoForward: contents.navigationHistory.canGoForward(),

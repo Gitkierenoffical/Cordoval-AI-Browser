@@ -9,15 +9,16 @@ import {
   type ActionSnapshot,
   type ElementSnapshot,
 } from '../shared/logic/approval';
-import { addCost, emptyCost, formatCost, wouldExceedLimit } from '../shared/logic/cost';
+import { addCost, emptyCost, wouldExceedLimit } from '../shared/logic/cost';
 import { toCsv } from '../shared/logic/csv';
 import { assistantMayOpen } from '../shared/logic/urls';
 import type { AssistantState, CostRecord, JobRecord } from '../shared/types';
-import { chat, listChatModels, OpenRouterError, speak, type ChatMessage } from './openrouter';
+import { chat, listChatModels, OpenRouterError, pickDefaultChatModel, speak, type ChatMessage } from './openrouter';
 import {
   clearHighlightScript,
   clickScript,
   fingerprintScript,
+  formValuesScript,
   highlightScript,
   inspectScript,
   PAGE_SNAPSHOT_SCRIPT,
@@ -215,8 +216,11 @@ export class AssistantController {
     let model = settings.chatModel;
     if (!model) {
       try {
-        const models = await listChatModels();
-        model = models[0]?.id || '';
+        model = await pickDefaultChatModel();
+        if (!model) {
+          const models = await listChatModels();
+          model = models[0]?.id || '';
+        }
         if (model) updateSettings({ chatModel: model });
       } catch {
         model = '';
@@ -249,7 +253,7 @@ export class AssistantController {
         this.setState('thinking');
         const result = await chat(model, messages, TOOLS, this.abort.signal);
         job.cost = addCost(job.cost, result.cost);
-        this.addStep(`Cost so far: ${formatCost(job.cost)}`);
+        this.browser.publish();
         messages.push(result.message);
         const calls = result.message.tool_calls ?? [];
         if (!calls.length) {
@@ -430,6 +434,7 @@ export class AssistantController {
       pageTitle: '',
       element,
       modelLabel: label,
+      formValues: String((await this.browser.exec(formValuesScript(id))) || ''),
       uncertain: false,
     };
     const decision = decideApproval(snapshot);
@@ -514,6 +519,7 @@ export class AssistantController {
       element,
       key: 'Enter',
       modelLabel: label,
+      formValues: String((await this.browser.exec(formValuesScript(id))) || ''),
       uncertain: !element,
     });
     if (decision.needsApproval) {

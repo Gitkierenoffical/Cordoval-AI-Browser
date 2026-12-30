@@ -69,6 +69,7 @@ export interface JobRecord {
 export interface ModelChoice {
   id: string;
   name: string;
+  free?: boolean;
 }
 
 export interface VoiceModelChoice extends ModelChoice {
@@ -133,6 +134,7 @@ export interface OverlayPayload {
   title: string;
   body: string;
   detail?: string;
+  still?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   extraLabel?: string;

@@ -18,6 +18,8 @@ describe('cost', () => {
     expect(readCost({ cost: 0.012 }).known).toBe(true);
     expect(readCost({}).known).toBe(false);
     expect(formatCost(readCost(null))).toMatch(/not available/i);
+    expect(readCost({ cost: 0 }).known).toBe(true);
+    expect(formatCost(readCost({ cost: 0 }))).toBe('$0.00');
   });
 
   it('marks a total incomplete when any step lacks a cost', () => {

@@ -119,6 +119,28 @@ export function scrollScript(direction: string): string {
   return `(() => { window.scrollBy({ top: ${amount}, left: 0, behavior: 'instant' }); return { ok: true, y: window.scrollY }; })()`;
 }
 
+export function formValuesScript(id: string): string {
+  return `(() => {
+    const el = document.querySelector('[data-cordoval-id="${id}"]');
+    const form = el && el.form;
+    if (!form) return '';
+    const lines = [];
+    for (const field of Array.from(form.elements)) {
+      const type = ((field.getAttribute && field.getAttribute('type')) || '').toLowerCase();
+      const name = field.getAttribute && (field.getAttribute('name') || field.id || field.getAttribute('aria-label') || '');
+      if (!name || type === 'submit' || type === 'button' || type === 'image' || type === 'hidden' || type === 'reset') continue;
+      if (type === 'password' || /password|one-time|otp|card|cvc|cvv/i.test(name + ' ' + (field.getAttribute('autocomplete') || ''))) {
+        lines.push(name + ': hidden');
+        continue;
+      }
+      if ((type === 'checkbox' || type === 'radio') && !field.checked) continue;
+      const value = field.value == null ? '' : String(field.value);
+      lines.push(name + ': ' + (value || '(empty)'));
+    }
+    return lines.join('\\n');
+  })()`;
+}
+
 export function fingerprintScript(): string {
   return `(() => {
     const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 400);

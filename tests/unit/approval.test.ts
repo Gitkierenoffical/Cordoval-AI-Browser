@@ -23,9 +23,11 @@ describe('approval rules', () => {
       kind: 'click',
       url: 'https://example.com/form',
       pageTitle: 'Form',
-      element: { ...base, type: 'submit', isSubmit: true, inForm: true, text: 'Send' },
+      element: { ...base, type: 'submit', isSubmit: true, inForm: true, text: 'Send', formAction: 'https://example.com/send', formMethod: 'post' },
+      formValues: 'name: Ada',
     });
     expect(decision.needsApproval).toBe(true);
+    expect(decision.dataSummary).toContain('name: Ada');
   });
 
   it('asks before Enter in a form', () => {
