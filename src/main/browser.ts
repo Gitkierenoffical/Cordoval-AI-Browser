@@ -1,0 +1,605 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import {
+  BrowserWindow,
+  Menu,
+  WebContentsView,
+  app,
+  dialog,
+  nativeTheme,
+  session,
+  shell,
+  type DownloadItem as ElectronDownload,
+  type Session,
+  type WebContents,
+} from 'electron';
+import { pageLooksBlocked, normaliseAddress } from '../shared/logic/urls';
+import type {
+  ApprovalRequest,
+  DownloadItem,
+  OverlayPayload,
+  PublicState,
+  TabInfo,
+} from '../shared/types';
+import { APP_NAME } from '../shared/types';
+import { AssistantController } from './assistant';
+import { assetsDir, isTestMode, rendererDir } from './paths';
+import {
+  addHistory,
+  clearHistory,
+  getBookmarks,
+  getHistory,
+  getJobs,
+  getSettings,
+  setBookmarks,
+  updateSettings,
+} from './store';
+import { hasStoredKey, keyStorageMode, loadKey } from './keystore';
+
+const TITLE = 42;
+const TABS = 48;
+const TOOLBAR = 56;
+const INSET = 10;
+const ASSISTANT = 380;
+
+interface Tab {
+  id: string;
+  view: WebContentsView;
+  title: string;
+  url: string;
+  loading: boolean;
+}
+
+export class BrowserController {
+  window: BrowserWindow | null = null;
+  overlay: WebContentsView | null = null;
+  tabs: Tab[] = [];
+  activeTabId: string | null = null;
+  downloads: DownloadItem[] = [];
+  userOpenedUrls = new Set<string>();
+  assistant: AssistantController;
+  micActive = false;
+  findOpen = false;
+  zoom = 1;
+  material: 'acrylic' | 'mica' | 'fallback' = 'fallback';
+  overlayWaiters = new Map<string, (value: string) => void>();
+  jobRunning = false;
+  private downloadMap = new Map<string, ElectronDownload>();
+
+  constructor() {
+    this.assistant = new AssistantController(this);
+  }
+
+  async createWindow(): Promise<void> {
+    const settings = getSettings();
+    nativeTheme.themeSource = settings.appearance;
+    const win = new BrowserWindow({
+      width: 1440,
+      height: 920,
+      minWidth: 980,
+      minHeight: 680,
+      frame: false,
+      title: APP_NAME,
+      icon: join(assetsDir(), 'icons', 'icon.png'),
+      backgroundColor: '#00000000',
+      transparent: process.platform !== 'win32',
+      show: false,
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: join(__dirname, '..', 'preload', 'chrome.js'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        spellcheck: true,
+      },
+    });
+    this.window = win;
+    this.applyMaterial();
+    this.hardenUi(win.webContents);
+    await win.loadFile(join(rendererDir(), 'index.html'));
+    win.once('ready-to-show', () => win.show());
+    win.on('resize', () => this.layout());
+    win.on('closed', () => {
+      for (const tab of this.tabs) tab.view.webContents.close();
+      this.overlay?.webContents.close();
+      this.window = null;
+    });
+    this.installSession(session.defaultSession);
+    await this.createTab('cordoval://newtab/', true);
+    this.layout();
+    this.publish();
+  }
+
+  applyMaterial(): void {
+    if (!this.window) return;
+    if (process.platform === 'win32') {
+      try {
+        this.window.setBackgroundMaterial('acrylic');
+        this.material = 'acrylic';
+        return;
+      } catch {
+        this.material = 'fallback';
+      }
+    }
+    this.material = 'fallback';
+  }
+
+  hardenUi(contents: WebContents): void {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('file:') && !url.startsWith('cordoval:')) event.preventDefault();
+    });
+  }
+
+  installSession(ses: Session): void {
+    const ua = ses.getUserAgent();
+    if (!ua.includes('CordovalAIBrowser')) {
+      ses.setUserAgent(`${ua} CordovalAIBrowser/1.0.0`);
+    }
+
+    ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+      const origin = details.requestingUrl || contents.getURL();
+      if (contents === this.window?.webContents || contents === this.overlay?.webContents) {
+        callback(permission === 'media' || permission === 'fullscreen');
+        return;
+      }
+      const id = randomUUID();
+      this.showOverlay({
+        kind: 'permission',
+        title: 'Permission request',
+        body: `${origin} wants to use ${permission}.`,
+        confirmLabel: 'Allow',
+        cancelLabel: 'Block',
+        permission: { id, origin, permission },
+      });
+      this.overlayWaiters.set(id, (value) => callback(value === 'allow'));
+    });
+
+    ses.on('will-download', (_event, item) => {
+      const id = randomUUID();
+      const record: DownloadItem = {
+        id,
+        filename: item.getFilename(),
+        url: item.getURL(),
+        received: 0,
+        total: item.getTotalBytes(),
+        state: 'progressing',
+      };
+      this.downloads.unshift(record);
+      this.downloadMap.set(id, item);
+      item.on('updated', () => {
+        record.received = item.getReceivedBytes();
+        record.total = item.getTotalBytes();
+        this.publish();
+      });
+      item.once('done', (_e, state) => {
+        record.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted';
+        record.path = item.getSavePath();
+        this.publish();
+      });
+      this.publish();
+    });
+
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      if (!this.jobRunning) {
+        callback({});
+        return;
+      }
+      const method = (details.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD' && details.resourceType === 'mainFrame') {
+        const id = randomUUID();
+        this.assistant.setState('waiting');
+        this.showOverlay({
+          kind: 'approval',
+          title: 'Approval needed',
+          body: 'A page is trying to send data while the assistant is working.',
+          detail: `${method} ${details.url}`,
+          confirmLabel: 'Allow once',
+          cancelLabel: 'Block',
+          approval: {
+            id,
+            site: details.url,
+            action: `${method} request`,
+            data: details.url,
+            reason: 'A form or page tried to send data during the job.',
+          },
+        });
+        this.overlayWaiters.set(id, (value) => callback(value === 'allow' ? {} : { cancel: true }));
+        return;
+      }
+      callback({});
+    });
+  }
+
+  layout(): void {
+    if (!this.window) return;
+    const [width, height] = this.window.getContentSize();
+    const settings = getSettings();
+    const assistantWidth = settings.assistantOpen ? ASSISTANT : 0;
+    const x = INSET;
+    const y = TITLE + TABS + TOOLBAR;
+    const w = Math.max(200, width - assistantWidth - INSET * 2);
+    const h = Math.max(160, height - y - INSET);
+    for (const tab of this.tabs) {
+      const active = tab.id === this.activeTabId;
+      const isNewTab = tab.url.startsWith('cordoval://newtab');
+      tab.view.setVisible(active && !isNewTab && !this.overlayVisible());
+      if (active) tab.view.setBounds({ x, y, width: w, height: h });
+    }
+    if (this.overlay && this.overlayVisible()) {
+      this.overlay.setBounds({ x: 0, y: 0, width, height });
+    }
+  }
+
+  overlayVisible(): boolean {
+    return Boolean(this.overlay && this.window?.contentView.children.includes(this.overlay));
+  }
+
+  async ensureOverlay(): Promise<WebContentsView> {
+    if (this.overlay) return this.overlay;
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: join(__dirname, '..', 'preload', 'overlay.js'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    view.setBackgroundColor('#00000000');
+    this.hardenUi(view.webContents);
+    await view.webContents.loadFile(join(rendererDir(), 'overlay.html'));
+    this.overlay = view;
+    return view;
+  }
+
+  async showOverlay(payload: OverlayPayload): Promise<void> {
+    if (!this.window) return;
+    const view = await this.ensureOverlay();
+    if (!this.window.contentView.children.includes(view)) {
+      this.window.contentView.addChildView(view);
+    }
+    this.layout();
+    view.webContents.send('overlay:show', payload);
+  }
+
+  hideOverlay(): void {
+    if (!this.window || !this.overlay) return;
+    if (this.window.contentView.children.includes(this.overlay)) {
+      this.window.contentView.removeChildView(this.overlay);
+    }
+    this.layout();
+  }
+
+  currentApproval: ApprovalRequest | null = null;
+
+  showApproval(approval: ApprovalRequest): void {
+    this.currentApproval = approval;
+    this.publish();
+    void this.showOverlay({
+      kind: 'approval',
+      title: 'Approval needed',
+      body: approval.reason,
+      detail: `Site: ${approval.site}\nAction: ${approval.action}\nData:\n${approval.data}`,
+      confirmLabel: 'Yes, do this once',
+      cancelLabel: 'No',
+      approval,
+    });
+  }
+
+  activeTab(): Tab | undefined {
+    return this.tabs.find((tab) => tab.id === this.activeTabId);
+  }
+
+  activeUrl(): string {
+    return this.activeTab()?.url || '';
+  }
+
+  tabSummaries(): { id: string; title: string; url: string }[] {
+    return this.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }));
+  }
+
+  async createTab(url: string, userOpened: boolean): Promise<string> {
+    if (!this.window) throw new Error('No window');
+    const view = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        spellcheck: true,
+      },
+    });
+    const id = randomUUID();
+    const tab: Tab = { id, view, title: 'New tab', url, loading: true };
+    this.tabs.push(tab);
+    this.window.contentView.addChildView(view);
+    this.bindTab(tab);
+    this.activeTabId = id;
+    await this.loadInTab(tab, url, userOpened);
+    this.layout();
+    this.publish();
+    return id;
+  }
+
+  bindTab(tab: Tab): void {
+    const contents = tab.view.webContents;
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('http:') || url.startsWith('https:')) {
+        void this.createTab(url, true);
+      }
+      return { action: 'deny' };
+    });
+    contents.on('will-navigate', (event, url) => {
+      if (url.startsWith('file:') && !this.userOpenedUrls.has(url)) {
+        event.preventDefault();
+      }
+    });
+    contents.on('page-title-updated', (_e, title) => {
+      tab.title = title || tab.title;
+      this.publish();
+    });
+    contents.on('did-start-loading', () => {
+      tab.loading = true;
+      this.publish();
+    });
+    contents.on('did-stop-loading', () => {
+      tab.loading = false;
+      tab.url = contents.getURL();
+      tab.title = contents.getTitle() || tab.title;
+      this.publish();
+      void this.checkSignInBlock(tab);
+    });
+    contents.on('did-navigate', (_e, url) => {
+      tab.url = url;
+      addHistory({ id: randomUUID(), title: contents.getTitle() || url, url, visitedAt: Date.now() });
+      this.publish();
+    });
+    contents.on('did-navigate-in-page', (_e, url) => {
+      tab.url = url;
+      this.publish();
+    });
+    contents.on('certificate-error', (event, url, error, _cert, callback) => {
+      event.preventDefault();
+      const id = randomUUID();
+      this.showOverlay({
+        kind: 'certificate',
+        title: 'Certificate problem',
+        body: 'This site has a certificate error. Cordoval AI Browser will not accept it silently.',
+        detail: `${url}\n${error}`,
+        confirmLabel: 'Go back',
+        cancelLabel: 'Stay on the warning',
+        certificate: { id, url, error },
+      });
+      callback(false);
+    });
+    contents.setZoomFactor(this.zoom);
+  }
+
+  async loadInTab(tab: Tab, url: string, userOpened: boolean): Promise<void> {
+    if (userOpened) this.userOpenedUrls.add(url);
+    tab.url = url;
+    if (url.startsWith('cordoval://newtab')) {
+      await tab.view.webContents.loadFile(join(rendererDir(), 'newtab.html'));
+      tab.url = 'cordoval://newtab/';
+      tab.title = 'New tab';
+      return;
+    }
+    await tab.view.webContents.loadURL(url);
+  }
+
+  async navigateActive(input: string, userOpened: boolean): Promise<void> {
+    const tab = this.activeTab();
+    if (!tab) return;
+    const url = userOpened ? normaliseAddress(input, getSettings().searchEngine) : input;
+    await this.loadInTab(tab, url, userOpened);
+    this.layout();
+    this.publish();
+  }
+
+  switchTab(id: string): void {
+    if (!this.tabs.some((tab) => tab.id === id)) return;
+    this.activeTabId = id;
+    this.layout();
+    this.publish();
+  }
+
+  closeTab(id?: string): void {
+    const target = id || this.activeTabId;
+    const index = this.tabs.findIndex((tab) => tab.id === target);
+    if (index < 0 || !this.window) return;
+    const [tab] = this.tabs.splice(index, 1);
+    this.window.contentView.removeChildView(tab.view);
+    tab.view.webContents.close();
+    if (!this.tabs.length) {
+      void this.createTab('cordoval://newtab/', true);
+      return;
+    }
+    if (this.activeTabId === target) {
+      this.activeTabId = this.tabs[Math.max(0, index - 1)].id;
+    }
+    this.layout();
+    this.publish();
+  }
+
+  go(delta: 'back' | 'forward' | 'reload' | 'stop'): void {
+    const contents = this.activeTab()?.view.webContents;
+    if (!contents) return;
+    if (delta === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+    if (delta === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+    if (delta === 'reload') contents.reload();
+    if (delta === 'stop') contents.stop();
+  }
+
+  async exec(script: string): Promise<unknown> {
+    const contents = this.activeTab()?.view.webContents;
+    if (!contents) return null;
+    return contents.executeJavaScript(script, true);
+  }
+
+  clearHighlight(): void {
+    void this.exec(`(() => { const old = document.getElementById('cordoval-highlight'); if (old) old.remove(); return true; })()`);
+  }
+
+  async checkSignInBlock(tab: Tab): Promise<void> {
+    try {
+      const text = String(await tab.view.webContents.executeJavaScript(
+        `(document.body && document.body.innerText || '').slice(0, 4000)`,
+        true,
+      ));
+      if (pageLooksBlocked(text)) {
+        this.showOverlay({
+          kind: 'signin-block',
+          title: 'This site refused the browser',
+          body: 'The site would not accept Cordoval AI Browser for sign-in. You can open the page in your usual browser instead.',
+          confirmLabel: 'Open in default browser',
+          cancelLabel: 'Close',
+          signin: { url: tab.url },
+        });
+      }
+    } catch {
+      // Page may have gone away.
+    }
+  }
+
+  find(query: string, forward = true): void {
+    const contents = this.activeTab()?.view.webContents;
+    if (!contents) return;
+    if (!query) {
+      contents.stopFindInPage('clearSelection');
+      return;
+    }
+    contents.findInPage(query, { forward, findNext: true });
+  }
+
+  setZoom(next: number): void {
+    this.zoom = Math.min(3, Math.max(0.5, next));
+    for (const tab of this.tabs) tab.view.webContents.setZoomFactor(this.zoom);
+    this.publish();
+  }
+
+  playAudio(audio: Buffer, mime: string): void {
+    this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64') });
+  }
+
+  publish(): void {
+    if (!this.window) return;
+    this.window.webContents.send('state:update', this.publicState());
+  }
+
+  publicState(): PublicState {
+    loadKey();
+    const tabs: TabInfo[] = this.tabs.map((tab) => {
+      const contents = tab.view.webContents;
+      return {
+        id: tab.id,
+        title: tab.title,
+        url: tab.url,
+        loading: tab.loading,
+        canGoBack: contents.navigationHistory.canGoBack(),
+        canGoForward: contents.navigationHistory.canGoForward(),
+      };
+    });
+    return {
+      tabs,
+      activeTabId: this.activeTabId,
+      bookmarks: getBookmarks(),
+      history: getHistory(),
+      downloads: this.downloads,
+      settings: getSettings(),
+      hasKey: hasStoredKey() || Boolean(loadKey()),
+      keyStorage: keyStorageMode(),
+      assistantState: this.assistant.state,
+      assistantOpen: getSettings().assistantOpen,
+      micActive: this.micActive,
+      currentJob: this.assistant.currentJob,
+      pendingApproval: this.currentApproval,
+      jobs: getJobs(),
+      findOpen: this.findOpen,
+      zoom: this.zoom,
+      platform: process.platform,
+      material: this.material,
+    };
+  }
+
+  toggleBookmark(): void {
+    const tab = this.activeTab();
+    if (!tab || tab.url.startsWith('cordoval://')) return;
+    const bookmarks = getBookmarks();
+    const existing = bookmarks.find((item) => item.url === tab.url);
+    if (existing) {
+      setBookmarks(bookmarks.filter((item) => item.id !== existing.id));
+    } else {
+      setBookmarks([{ id: randomUUID(), title: tab.title, url: tab.url, createdAt: Date.now() }, ...bookmarks]);
+    }
+    this.publish();
+  }
+
+  async backup(): Promise<void> {
+    if (!this.window) return;
+    const { buildBackup } = await import('../shared/logic/backup');
+    const result = await dialog.showSaveDialog(this.window, {
+      title: 'Save backup',
+      defaultPath: 'cordoval-ai-browser-backup.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return;
+    const { writeFileSync } = await import('node:fs');
+    const backup = buildBackup({
+      bookmarks: getBookmarks(),
+      history: getHistory(),
+      settings: { ...getSettings() },
+      jobs: getJobs(),
+    });
+    writeFileSync(result.filePath, JSON.stringify(backup, null, 2));
+  }
+
+  async loadBackup(): Promise<string> {
+    if (!this.window) return 'No window';
+    const result = await dialog.showOpenDialog(this.window, {
+      title: 'Load backup',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths[0]) return 'Cancelled.';
+    const { readFileSync } = await import('node:fs');
+    const { validateBackup } = await import('../shared/logic/backup');
+    const parsed = JSON.parse(readFileSync(result.filePaths[0], 'utf8'));
+    const checked = validateBackup(parsed);
+    if (!checked.ok) return checked.error;
+    const id = randomUUID();
+    this.showOverlay({
+      kind: 'confirm',
+      title: 'Replace local data?',
+      body: 'Loading this backup will replace bookmarks, history, settings and job history. The OpenRouter key is not in the backup and will stay as it is.',
+      confirmLabel: 'Replace',
+      cancelLabel: 'Cancel',
+      permission: { id, origin: '', permission: 'backup' },
+    });
+    const answer = await new Promise<string>((resolve) => this.overlayWaiters.set(id, resolve));
+    if (answer !== 'allow') return 'Cancelled.';
+    const { setHistory, setJobs } = await import('./store');
+    setBookmarks(checked.backup.bookmarks as never);
+    setHistory(checked.backup.history as never);
+    updateSettings(checked.backup.settings as never);
+    setJobs(checked.backup.jobs as never);
+    this.publish();
+    return 'Backup loaded.';
+  }
+
+  openExternal(url: string): void {
+    void shell.openExternal(url);
+  }
+
+  clearHistory(): void {
+    clearHistory();
+    this.publish();
+  }
+}
+
+export function installAppMenu(): void {
+  Menu.setApplicationMenu(null);
+}
+
+export { isTestMode };

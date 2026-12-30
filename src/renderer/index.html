@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; media-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Cordoval AI Browser</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="titlebar">
+        <div class="brand">
+          <img src="../assets/icons/icon-32.png" alt="" width="22" height="22" />
+          <span>Cordoval AI Browser</span>
+        </div>
+        <div class="window-controls">
+          <button type="button" id="btn-min" aria-label="Minimise">–</button>
+          <button type="button" id="btn-max" aria-label="Maximise">□</button>
+          <button type="button" id="btn-close" aria-label="Close">×</button>
+        </div>
+      </header>
+
+      <div class="tabstrip" id="tabstrip" role="tablist" aria-label="Tabs"></div>
+
+      <div class="toolbar">
+        <div class="nav">
+          <button type="button" id="btn-back" aria-label="Back">Back</button>
+          <button type="button" id="btn-forward" aria-label="Forward">Forward</button>
+          <button type="button" id="btn-reload" aria-label="Reload">Reload</button>
+          <button type="button" id="btn-stopnav" aria-label="Stop loading" hidden>Stop</button>
+        </div>
+        <form id="address-form" class="address">
+          <label class="sr-only" for="address">Address and search</label>
+          <input id="address" name="address" autocomplete="off" spellcheck="false" />
+          <button type="submit">Go</button>
+        </form>
+        <div class="tools">
+          <button type="button" id="btn-bookmark" aria-label="Bookmark this page">Bookmark</button>
+          <button type="button" id="btn-find" aria-label="Find in page">Find</button>
+          <button type="button" id="btn-menu" aria-label="Menu">Menu</button>
+        </div>
+      </div>
+
+      <main class="stage">
+        <section class="page-hole" id="page-hole" aria-label="Page">
+          <div id="newtab" class="newtab" hidden>
+            <p class="eyebrow">Cordoval AI Browser</p>
+            <h1>Say what you want done.</h1>
+            <p class="lede">Talk or type. Watch each step. Stop at any time. The assistant asks before it sends, buys, deletes, submits or signs in.</p>
+            <div class="jobs">
+              <button type="button" data-job="suppliers">
+                <strong>Compare suppliers</strong>
+                <span>Read prices and delivery details, then save a spreadsheet.</span>
+              </button>
+              <button type="button" data-job="form">
+                <strong>Fill in a form</strong>
+                <span>Complete the fields, then wait for your approval before submitting.</span>
+              </button>
+              <button type="button" data-job="research">
+                <strong>Collect research</strong>
+                <span>Gather facts from pages into a CSV spreadsheet.</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="assistant glass" id="assistant" aria-label="Assistant">
+          <div class="assistant-head">
+            <h2>Assistant</h2>
+            <button type="button" id="btn-stop" class="stop" hidden>Stop</button>
+          </div>
+          <div class="orb-wrap">
+            <div id="orb" class="orb idle" role="img" aria-label="Assistant idle"></div>
+            <p id="orb-label">Idle</p>
+            <p id="mic-flag" class="mic-flag" hidden>Microphone on</p>
+          </div>
+          <ol id="steps" class="steps" aria-live="polite"></ol>
+          <p id="cost" class="cost">Cost: $0.00</p>
+          <div id="approval-card" class="approval-card" hidden>
+            <h3>Approval needed</h3>
+            <p id="approval-reason"></p>
+            <pre id="approval-detail"></pre>
+            <div class="row">
+              <button type="button" id="approval-no">No</button>
+              <button type="button" id="approval-yes" class="primary">Yes, do this once</button>
+            </div>
+          </div>
+          <form id="prompt-form" class="prompt">
+            <label class="sr-only" for="prompt">Ask the assistant</label>
+            <textarea id="prompt" rows="3" placeholder="Type what you want done"></textarea>
+            <div class="prompt-actions">
+              <button type="button" id="btn-talk" aria-pressed="false">Hold to talk</button>
+              <button type="submit">Send</button>
+            </div>
+          </form>
+          <p id="assistant-error" class="error" hidden></p>
+        </aside>
+      </main>
+
+      <section id="panel" class="panel glass" hidden></section>
+      <div id="first-use" class="modal glass" hidden>
+        <h2>Before you start</h2>
+        <p>Voice recordings and the content of pages the assistant works on are sent to OpenRouter and the AI provider you choose. Cordoval AI Browser has no account, no Cordoval server and no telemetry.</p>
+        <p>Your OpenRouter key stays on this computer.</p>
+        <button type="button" id="btn-accept">I understand</button>
+      </div>
+    </div>
+    <script src="./app.js"></script>
+  </body>
+</html>

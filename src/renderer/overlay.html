@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Cordoval AI Browser</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="overlay-body">
+    <div id="overlay-root" class="overlay-root" hidden>
+      <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
+        <h2 id="overlay-title"></h2>
+        <p id="overlay-body"></p>
+        <pre id="overlay-detail" hidden></pre>
+        <div class="modal-actions">
+          <button type="button" id="overlay-cancel"></button>
+          <button type="button" id="overlay-confirm" class="primary"></button>
+        </div>
+      </div>
+    </div>
+    <script src="./overlay.js"></script>
+  </body>
+</html>
