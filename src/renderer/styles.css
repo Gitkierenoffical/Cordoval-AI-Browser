@@ -472,6 +472,7 @@ html[data-theme="dark"] .jobs button[data-job="research"] .job-icon { color: #9d
   color: #065f46;
   font-weight: 600;
 }
+.mic-flag[hidden] { display: none; }
 html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 210, 0.12); }
 #orb-label { margin: 6px 0 0; font-weight: 600; }
 
