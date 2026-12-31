@@ -160,6 +160,28 @@ test('hostile page text cannot skip approval', async () => {
   pages.server.close();
 });
 
+test('the main window becomes visible on a fresh profile', async () => {
+  const { app, win, mock, pages } = await launch();
+  await expect
+    .poll(() =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible()),
+      ),
+    )
+    .toBe(true);
+  for (const selector of ['#address', '#prompt', '#btn-talk']) {
+    const element = win.locator(selector);
+    await expect(element).toBeVisible();
+    const box = await element.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(0);
+    expect(box!.height).toBeGreaterThan(0);
+  }
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
 test('the key never reaches a renderer or a log', async () => {
   const { app, win, mock, pages, userData } = await launch();
   await win.click('#btn-menu');
