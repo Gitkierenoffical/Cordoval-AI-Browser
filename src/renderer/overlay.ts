@@ -36,8 +36,18 @@ api.onShow((payload) => {
   }
   confirmBtn.textContent = payload.confirmLabel || 'OK';
   cancelBtn.textContent = payload.cancelLabel || 'Cancel';
-  if (payload.kind === 'approval') cancelBtn.focus();
-  else confirmBtn.focus();
+  const blockDefault = payload.defaultAction === 'block';
+  confirmBtn.classList.toggle('primary', !blockDefault);
+  cancelBtn.classList.toggle('primary', blockDefault);
+  if (blockDefault) {
+    cancelBtn.setAttribute('aria-default', 'true');
+    confirmBtn.removeAttribute('aria-default');
+    cancelBtn.focus();
+  } else {
+    cancelBtn.removeAttribute('aria-default');
+    if (payload.kind === 'approval') cancelBtn.focus();
+    else confirmBtn.focus();
+  }
 });
 
 confirmBtn.addEventListener('click', () => {
@@ -63,5 +73,13 @@ cancelBtn.addEventListener('click', () => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') cancelBtn.click();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    cancelBtn.click();
+    return;
+  }
+  if (event.key === 'Enter' && current?.defaultAction === 'block' && document.activeElement !== confirmBtn) {
+    event.preventDefault();
+    cancelBtn.click();
+  }
 });

@@ -8,18 +8,20 @@ A control keeps the same id from the moment the page is read until the action. C
 
 Clearly harmless controls do not ask: expand, next page, tabs, close, plain links, opening a tab, and running a search. Typing into an ordinary field, and clicking a field to fill it, do not ask. Sending, buying, deleting, submitting and signing in ask once, at that action. A control with no readable name, or a name the browser does not recognise, still asks. If you refuse an action, the assistant is told. If it tries that same action again, the job stops.
 
-While a job is running, the browser tells page traffic apart like this:
+The browser closes the background data gap after an assistant action:
 
-- A GET or HEAD request is allowed, unless it resolves to a private address the user did not open.
-- A CSP report, or a request to a known analytics or telemetry address, is treated as traffic the page sends by itself and is allowed.
-- A page beacon, or a fetch or XHR the page sends by itself, is allowed. That includes background analytics after the assistant has typed or used a harmless control.
-- A non-GET navigation that follows a recent assistant click, typing or Enter is held, because it may be a form submission. If that action was approved, the one matching request is allowed once.
-- A fetch or XHR is held only after the assistant clicks a link, or a control that needed approval. If that action was approved, the one matching request is allowed once. The match is the method and the full destination, including the query, when the form names them. When a scripted button does not name a destination, the next request with that method is allowed once. Any other held request in that short window asks.
+- A GET or HEAD request is allowed, unless it resolves to a private address the user did not open while a job is running.
+- A CSP report is allowed.
+- A request outside an assistant action window is allowed, for example background traffic on initial page load before the assistant has acted.
+- Every assistant click, typing action and Enter press starts a fresh five second action window. During that window, any other non-GET, non-HEAD request is held and needs approval. This includes page fetch and XHR POST, PUT, PATCH and DELETE requests, navigator.sendBeacon traffic, and unapproved form navigations.
+- Background analytics and beacons are not bypassed during an action window. They are held and grouped like any other background request.
+- A request already approved for that action, such as the matching form submission after the user allowed it, is allowed once without another prompt.
+- Held requests for one action are grouped into one approval prompt. The detail lists each method, resource type such as beacon, fetch, XHR or form, and address or host. The prompt defaults to Block, which is focused, so Enter or Escape blocks and clicking Allow once allows every held request in the group.
+- If the user blocks the group, later background requests in that same action are blocked at once without another prompt. If the user stops the job or closes the tab while a group is held, every held request is cancelled.
 
-This can miss a few things:
+This can still miss a few things:
 
-- A page can send data to an address that looks like analytics.
-- A page can wait until the short window after an assistant action has passed, then send data.
+- A page can wait until the short action window after an assistant action has passed, then send data.
 - A request can change DNS between the check and the connection. The browser checks the name and the addresses it resolves to, but it cannot pin the later connection.
 - Closed shadow roots are not visible to the page snapshot.
 - A cross-origin frame cannot be inspected. The assistant is told that the frame could not be read.

@@ -146,6 +146,7 @@ export interface OverlayPayload {
   theme?: 'light' | 'dark';
   confirmLabel?: string;
   cancelLabel?: string;
+  defaultAction?: 'confirm' | 'block';
   extraLabel?: string;
   approval?: ApprovalRequest;
   permission?: { id: string; origin: string; permission: string };
