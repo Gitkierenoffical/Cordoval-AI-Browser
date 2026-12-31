@@ -29,6 +29,53 @@ function applyTheme(appearance: string): void {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function inlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+}
+
+function renderMarkdown(raw: string): string {
+  const lines = escapeHtml(raw).split(/\n/);
+  const out: string[] = [];
+  let list: 'ul' | 'ol' | null = null;
+  const close = () => {
+    if (!list) return;
+    out.push(`</${list}>`);
+    list = null;
+  };
+  for (const line of lines) {
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (bullet || numbered) {
+      const kind = bullet ? 'ul' : 'ol';
+      if (list !== kind) {
+        close();
+        out.push(`<${kind}>`);
+        list = kind;
+      }
+      out.push(`<li>${inlineMarkdown((bullet || numbered)?.[1] || '')}</li>`);
+      continue;
+    }
+    close();
+    if (!line.trim()) continue;
+    out.push(`<p>${inlineMarkdown(line)}</p>`);
+  }
+  close();
+  return out.join('') || `<p>${inlineMarkdown(escapeHtml(raw))}</p>`;
+}
+
+function clearAssistantError(): void {
+  const err = $('assistant-error');
+  err.hidden = true;
+  err.textContent = '';
+}
+
 function setOrb(el: HTMLElement, next: string, label: string): void {
   const level = el.style.getPropertyValue('--level') || '0';
   el.className = `orb ${next}`;
@@ -53,6 +100,7 @@ function render(next: any): void {
   newtab.hidden = !isNewTab;
   $('assistant').hidden = !next.assistantOpen;
   renderAssistant();
+  renderFind();
   renderShelves();
   ($('first-use') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
   ($('first-use-backdrop') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
@@ -82,6 +130,7 @@ function renderTabs(): void {
     const title = document.createElement('span');
     title.className = 'title';
     title.textContent = tab.title || 'New tab';
+    el.title = tab.title || 'New tab';
     el.appendChild(title);
     const close = document.createElement('button');
     close.type = 'button';
@@ -130,7 +179,7 @@ function renderAssistant(): void {
   const items = state.currentJob?.steps || [];
   items.forEach((step: any, index: number) => {
     const li = document.createElement('li');
-    li.textContent = step.text;
+    li.innerHTML = renderMarkdown(String(step.text || ''));
     if (index === items.length - 1) li.className = 'current';
     steps.appendChild(li);
   });
@@ -399,6 +448,18 @@ function openPanel(mode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'j
   renderPanel();
 }
 
+function renderFind(): void {
+  const count = $('find-count');
+  if (!count) return;
+  const matches = Number(state?.findMatches || 0);
+  const active = Number(state?.findActive || 0);
+  count.textContent = matches > 0 ? `${active || 1} of ${matches}` : '0 of 0';
+}
+
+function runFind(forward: boolean): void {
+  void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value, forward });
+}
+
 function setFindOpen(open: boolean): void {
   ($('find-bar') as HTMLElement).hidden = !open;
   void api.invoke('ui:find', { open });
@@ -437,6 +498,7 @@ function discardRecording(): void {
 
 async function startTalk(): Promise<void> {
   const token = talkToken;
+  clearAssistantError();
   try {
     media = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
@@ -520,6 +582,7 @@ async function stopTalk(): Promise<void> {
     err.textContent = result.message;
     return;
   }
+  clearAssistantError();
   ($('prompt') as HTMLTextAreaElement).value = result.text;
   ($('hero-prompt') as HTMLInputElement).value = result.text;
   await sendPrompt(result.text);
@@ -569,6 +632,7 @@ async function blobToWav(blob: Blob): Promise<ArrayBuffer | null> {
 async function sendPrompt(text: string): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
+  clearAssistantError();
   const result = await api.invoke('job:start', { prompt });
   if (!result.ok) {
     const err = $('assistant-error');
@@ -618,7 +682,11 @@ function bind(): void {
   $('find-close').addEventListener('click', () => setFindOpen(false));
   $('find-bar').addEventListener('submit', (event) => {
     event.preventDefault();
-    void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value });
+    runFind(true);
+  });
+  $('find-prev').addEventListener('click', () => runFind(false));
+  ($('find-input') as HTMLInputElement).addEventListener('input', () => {
+    void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value, forward: true });
   });
   $('btn-zoom-in').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 }));
   $('btn-zoom-out').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 }));
@@ -658,14 +726,18 @@ function bind(): void {
     button.addEventListener('click', () => {
       const kind = (button as HTMLElement).dataset.job || 'research';
       const prompts: Record<string, string> = {
-        suppliers: 'Compare suppliers for the item I name. Read prices and delivery details, then save a CSV.',
-        form: 'Fill in the form on this page. Do not submit until I approve. Never type passwords, codes or card numbers.',
-        research: 'Collect research from the pages I name into a CSV spreadsheet.',
+        suppliers: 'Compare suppliers for [item]. Read prices and delivery details, then save a CSV.',
+        form: 'Fill in the form on this page with [details]. Do not submit until I approve. Never type passwords, codes or card numbers.',
+        research: 'Collect research from [page addresses] into a CSV spreadsheet.',
       };
       const prompt = prompts[kind] || prompts.research;
+      const hero = $('hero-prompt') as HTMLInputElement;
       ($('prompt') as HTMLTextAreaElement).value = prompt;
-      ($('hero-prompt') as HTMLInputElement).value = prompt;
-      ($('hero-prompt') as HTMLInputElement).focus();
+      hero.value = prompt;
+      hero.focus();
+      const start = prompt.indexOf('[');
+      const end = prompt.indexOf(']');
+      if (start >= 0 && end > start) hero.setSelectionRange(start, end + 1);
     });
   });
 
