@@ -247,6 +247,18 @@ function startMock(port = 0) {
         });
       }
 
+      if (/numbered list/i.test(prompt)) {
+        return reply({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'Here are the steps:\n\n1. First step\n\n2. Second step\n\n3. Third step\n\n<script>alert(1)</script>',
+              tool_calls: [],
+            },
+          }],
+        });
+      }
+
       if (/weather job/i.test(prompt)) {
         if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
         if (tools.length === 1) {

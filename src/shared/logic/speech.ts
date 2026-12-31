@@ -443,3 +443,123 @@ export function splitIntoSentences(text: string): string[] {
   if (tail) out.push(tail);
   return out;
 }
+
+export class AudioPreRollBuffer {
+  private readonly maxSamples: number;
+  private chunks: Float32Array[] = [];
+  private total = 0;
+
+  constructor(sampleRate: number, durationMs = 500) {
+    const rate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
+    const duration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 500;
+    this.maxSamples = Math.max(1, Math.round((rate * duration) / 1000));
+  }
+
+  get sampleCount(): number {
+    return this.total;
+  }
+
+  push(chunk: Float32Array): void {
+    if (!chunk || chunk.length === 0) return;
+    if (chunk.length >= this.maxSamples) {
+      this.chunks = [chunk.slice(chunk.length - this.maxSamples)];
+      this.total = this.maxSamples;
+      return;
+    }
+    this.chunks.push(chunk.slice());
+    this.total += chunk.length;
+    let excess = this.total - this.maxSamples;
+    while (excess > 0 && this.chunks.length > 0) {
+      const first = this.chunks[0];
+      if (first.length <= excess) {
+        this.chunks.shift();
+        this.total -= first.length;
+        excess -= first.length;
+      } else {
+        this.chunks[0] = first.slice(excess);
+        this.total -= excess;
+        excess = 0;
+      }
+    }
+  }
+
+  drain(): Float32Array[] {
+    const output = this.chunks;
+    this.chunks = [];
+    this.total = 0;
+    return output;
+  }
+
+  clear(): void {
+    this.chunks = [];
+    this.total = 0;
+  }
+}
+
+export function encodePcmToWav(
+  chunks: Float32Array[],
+  sourceSampleRate: number,
+  targetSampleRate = 16000,
+): ArrayBuffer {
+  const sourceRate = Number.isFinite(sourceSampleRate) && sourceSampleRate > 0 ? sourceSampleRate : 48000;
+  const targetRate = Number.isFinite(targetSampleRate) && targetSampleRate > 0 ? targetSampleRate : 16000;
+  let sourceLength = 0;
+  for (const chunk of chunks) {
+    if (chunk) sourceLength += chunk.length;
+  }
+  const source = new Float32Array(sourceLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (!chunk || chunk.length === 0) continue;
+    source.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  const outputLength = sourceLength === 0 ? 0 : Math.max(1, Math.round((sourceLength * targetRate) / sourceRate));
+  const buffer = new ArrayBuffer(44 + outputLength * 2);
+  const view = new DataView(buffer);
+  const write = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(at + i, text.charCodeAt(i));
+  };
+  const dataBytes = outputLength * 2;
+  write(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  write(8, 'WAVE');
+  write(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  if (sourceLength === 0) return buffer;
+
+  const ratio = sourceRate / targetRate;
+  for (let i = 0; i < outputLength; i += 1) {
+    let sample = 0;
+    if (sourceRate > targetRate) {
+      const start = Math.min(sourceLength - 1, Math.floor(i * ratio));
+      const end = Math.min(sourceLength, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j += 1) {
+        sum += source[j];
+        count += 1;
+      }
+      sample = count > 0 ? sum / count : source[start];
+    } else {
+      const position = i * ratio;
+      const index = Math.floor(position);
+      const fraction = position - index;
+      const first = source[Math.min(index, sourceLength - 1)];
+      const second = source[Math.min(index + 1, sourceLength - 1)];
+      sample = first + (second - first) * fraction;
+    }
+    const clamped = Math.max(-1, Math.min(1, sample));
+    view.setInt16(44 + i * 2, Math.round(clamped < 0 ? clamped * 32768 : clamped * 32767), true);
+  }
+  return buffer;
+}

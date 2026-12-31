@@ -18,6 +18,7 @@ import type { AssistantState, CostRecord, JobRecord } from '../shared/types';
 import {
   chat,
   chooseSpeechFormat,
+  formatFreeLimitMessage,
   listChatModels,
   listTtsModels,
   OpenRouterError,
@@ -190,6 +191,10 @@ export class AssistantController {
     this.browser.publish();
   }
 
+  clearError(): void {
+    if (this.state === 'error') this.setState('idle');
+  }
+
   cancelSpeech(reason: 'interrupt' | 'stop' = 'interrupt'): void {
     this.speechToken += 1;
     this.speechAbort?.abort();
@@ -325,7 +330,17 @@ export class AssistantController {
       if (this.stopped || (error instanceof OpenRouterError && error.code === 'stopped')) {
         job.status = 'stopped';
       } else {
-        this.fail(error instanceof Error ? error.message : 'The job failed.');
+        let message = error instanceof Error ? error.message : 'The job failed.';
+        if (error instanceof OpenRouterError && error.code === 'free-limit') {
+          let models: { id: string; name: string; free?: boolean }[] = [];
+          try {
+            models = await listChatModels('');
+          } catch {
+            models = [];
+          }
+          message = formatFreeLimitMessage(model, models);
+        }
+        this.fail(message);
         this.busy = false;
         return;
       }

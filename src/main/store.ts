@@ -93,6 +93,17 @@ export function addHistory(entry: HistoryEntry): void {
   writeJson('history.json', state.history);
 }
 
+export function updateHistoryTitle(url: string, title: string): void {
+  if (!url || !title || title === url) return;
+  let changed = false;
+  state.history = state.history.map((item) => {
+    if (item.url !== url || item.title === title) return item;
+    changed = true;
+    return { ...item, title };
+  });
+  if (changed) writeJson('history.json', state.history);
+}
+
 export function clearHistory(): void {
   state.history = [];
   writeJson('history.json', state.history);

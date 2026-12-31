@@ -1,4 +1,6 @@
 import {
+  AudioPreRollBuffer,
+  encodePcmToWav,
   KOKORO_AMERICAN_VOICES,
   KOKORO_BRITISH_VOICES,
   KOKORO_DEFAULT_VOICE,
@@ -6,6 +8,7 @@ import {
   VadTracker,
   type KokoroVoice,
 } from '../shared/logic/speech';
+import { escapeHtml, renderMarkdown } from '../shared/logic/markdown';
 
 interface CordovalApi {
   invoke: (channel: string, payload?: unknown) => Promise<any>;
@@ -22,8 +25,13 @@ const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
 let state: any = null;
 let media: MediaStream | null = null;
-let recorder: MediaRecorder | null = null;
-let chunks: Blob[] = [];
+let talkActive = false;
+let talkRecording = false;
+let talkChunks: Float32Array[] = [];
+let talkSampleRate = 48000;
+let talkScript: ScriptProcessorNode | null = null;
+let talkGain: GainNode | null = null;
+let talkSource: MediaStreamAudioSourceNode | null = null;
 let audioContext: AudioContext | null = null;
 let analyser: AnalyserNode | null = null;
 let levelTimer = 0;
@@ -44,22 +52,24 @@ let hfContext: AudioContext | null = null;
 let hfAnalyser: AnalyserNode | null = null;
 let hfTimer = 0;
 let hfVad: VadTracker | null = null;
-let hfRecorder: MediaRecorder | null = null;
-let hfChunks: Blob[] = [];
+let hfSource: MediaStreamAudioSourceNode | null = null;
+let hfScript: ScriptProcessorNode | null = null;
+let hfGain: GainNode | null = null;
+let hfPreRoll: AudioPreRollBuffer | null = null;
+let hfPcmChunks: Float32Array[] = [];
 let hfRecording = false;
 let hfProcessing = false;
 let hfStarting = false;
 let hfToken = 0;
+let lastActiveTabId: string | null = null;
+let settingsStatusTimer = 0;
+const TRANSCRIBE_TIMEOUT_MS = 25000;
 
 function applyTheme(appearance: string): void {
   const dark =
     appearance === 'dark' ||
     (appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function keyStatusText(snapshot: any = state): string {
@@ -69,47 +79,30 @@ function keyStatusText(snapshot: any = state): string {
   return 'No key set.';
 }
 
-function inlineMarkdown(text: string): string {
-  return text
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+function syncSettingsKeyUi(): void {
+  if (panelMode !== 'settings' || !settingsBuilt || !state) return;
+  const key = document.getElementById('key') as HTMLInputElement | null;
+  if (key) key.placeholder = state.hasKey ? 'A key is saved' : 'Paste your key';
+  const status = document.getElementById('key-status');
+  if (status && state.hasKey && status.textContent === 'No key set.') {
+    status.textContent = keyStatusText(state);
+  }
 }
 
-function renderMarkdown(raw: string): string {
-  const lines = escapeHtml(raw).split(/\n/);
-  const out: string[] = [];
-  let list: 'ul' | 'ol' | null = null;
-  const close = () => {
-    if (!list) return;
-    out.push(`</${list}>`);
-    list = null;
-  };
-  for (const line of lines) {
-    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
-    const numbered = line.match(/^\s*\d+\.\s+(.*)$/);
-    if (bullet || numbered) {
-      const kind = bullet ? 'ul' : 'ol';
-      if (list !== kind) {
-        close();
-        out.push(`<${kind}>`);
-        list = kind;
-      }
-      out.push(`<li>${inlineMarkdown((bullet || numbered)?.[1] || '')}</li>`);
-      continue;
-    }
-    close();
-    if (!line.trim()) continue;
-    out.push(`<p>${inlineMarkdown(line)}</p>`);
-  }
-  close();
-  return out.join('') || `<p>${inlineMarkdown(escapeHtml(raw))}</p>`;
+function syncErrorRow(): void {
+  const row = document.getElementById('error-row');
+  if (!row) return;
+  const err = $('assistant-error');
+  row.hidden = !(!err.hidden || state?.assistantState === 'error');
 }
 
 function clearAssistantError(): void {
   const err = $('assistant-error');
   err.hidden = true;
   err.textContent = '';
+  if (state && state.assistantState === 'error') state.assistantState = 'idle';
+  const row = document.getElementById('error-row');
+  if (row) row.hidden = true;
 }
 
 function setOrb(el: HTMLElement, next: string, label: string): void {
@@ -121,6 +114,11 @@ function setOrb(el: HTMLElement, next: string, label: string): void {
 
 function render(next: any): void {
   state = next;
+  if (lastActiveTabId !== null && next.activeTabId !== lastActiveTabId) {
+    ($('hero-prompt') as HTMLInputElement).value = '';
+    clearAssistantError();
+  }
+  lastActiveTabId = next.activeTabId;
   applyTheme(next.settings.appearance);
   const nowHandsFree = Boolean(next.settings.handsFree);
   if (lastHandsFreeSetting === null) {
@@ -157,6 +155,12 @@ function render(next: any): void {
   ($('zoom-label') as HTMLElement).textContent = `${Math.round((next.zoom || 1) * 100)}%`;
   if (panelMode && panelMode !== 'settings') renderPanel();
   else if (panelMode === 'settings' && !settingsBuilt) renderPanel();
+  if (panelMode === 'settings' && settingsBuilt) syncSettingsKeyUi();
+}
+
+function openNewTab(): void {
+  ($('hero-prompt') as HTMLInputElement).value = '';
+  void api.invoke('tab:new', {});
 }
 
 function renderTabs(): void {
@@ -202,7 +206,7 @@ function renderTabs(): void {
   add.textContent = '+';
   add.setAttribute('aria-label', 'New tab');
   add.title = 'New tab';
-  add.addEventListener('click', () => api.invoke('tab:new', {}));
+  add.addEventListener('click', () => openNewTab());
   strip.appendChild(add);
 }
 
@@ -224,6 +228,7 @@ function setAssistantError(message: string): void {
   const err = $('assistant-error');
   err.hidden = false;
   err.textContent = message;
+  syncErrorRow();
 }
 
 function applyHandsFreeLocal(enabled: boolean): void {
@@ -257,17 +262,43 @@ function teardownHandsFreeMedia(): void {
     clearInterval(hfTimer);
     hfTimer = 0;
   }
-  if (hfRecorder) {
+  if (hfScript) {
     try {
-      hfRecorder.onstop = null;
-      if (hfRecorder.state !== 'inactive') hfRecorder.stop();
+      hfScript.onaudioprocess = null;
+      hfScript.disconnect();
     } catch {
-      // The recorder may already have stopped.
+      // The script processor may already be disconnected.
     }
-    hfRecorder = null;
+    hfScript = null;
+  }
+  if (hfGain) {
+    try {
+      hfGain.disconnect();
+    } catch {
+      // The gain node may already be disconnected.
+    }
+    hfGain = null;
+  }
+  if (hfSource) {
+    try {
+      hfSource.disconnect();
+    } catch {
+      // The source may already be disconnected.
+    }
+    hfSource = null;
+  }
+  if (hfAnalyser) {
+    try {
+      hfAnalyser.disconnect();
+    } catch {
+      // The analyser may already be disconnected.
+    }
+    hfAnalyser = null;
   }
   hfRecording = false;
-  hfChunks = [];
+  hfPcmChunks = [];
+  hfPreRoll?.clear();
+  hfPreRoll = null;
   if (hfStream) {
     hfStream.getTracks().forEach((track) => track.stop());
     hfStream = null;
@@ -276,7 +307,6 @@ function teardownHandsFreeMedia(): void {
     void hfContext.close();
     hfContext = null;
   }
-  hfAnalyser = null;
   hfVad = null;
   setLevel(0);
 }
@@ -285,15 +315,15 @@ function stopHandsFreeSession(): void {
   hfToken += 1;
   hfStarting = false;
   hfProcessing = false;
-  const hadMedia = Boolean(hfStream || hfTimer || hfRecorder);
+  const hadMedia = Boolean(hfStream || hfTimer || hfScript || hfContext);
   teardownHandsFreeMedia();
-  if (hadMedia && !recorder && !media) void api.invoke('mic:set', { active: false });
+  if (hadMedia && !talkActive && !media) void api.invoke('mic:set', { active: false });
 }
 
 async function startHandsFreeSession(): Promise<void> {
   if (!state?.settings?.handsFree || handsFreePaused) return;
   if (hfStream || hfStarting) return;
-  if (recorder || media) return;
+  if (talkActive || media) return;
   if (!state.settings.firstUseAccepted) return;
   if (state.pendingApproval) return;
   const token = ++hfToken;
@@ -310,10 +340,35 @@ async function startHandsFreeSession(): Promise<void> {
     hfStream = stream;
     if (hfContext) void hfContext.close();
     hfContext = new AudioContext();
+    if (hfContext.state === 'suspended') await hfContext.resume();
+    if (token !== hfToken || !state?.settings?.handsFree || handsFreePaused) {
+      teardownHandsFreeMedia();
+      return;
+    }
     const source = hfContext.createMediaStreamSource(stream);
+    hfSource = source;
     hfAnalyser = hfContext.createAnalyser();
     hfAnalyser.fftSize = 1024;
     source.connect(hfAnalyser);
+    hfPreRoll = new AudioPreRollBuffer(hfContext.sampleRate, 500);
+    const script = hfContext.createScriptProcessor(2048, 1, 1);
+    hfScript = script;
+    script.onaudioprocess = (event) => {
+      const input = event.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+      if (hfRecording) {
+        hfPcmChunks.push(copy);
+      } else if (!hfProcessing) {
+        hfPreRoll?.push(copy);
+      }
+    };
+    const gain = hfContext.createGain();
+    gain.gain.value = 0;
+    hfGain = gain;
+    source.connect(script);
+    script.connect(gain);
+    gain.connect(hfContext.destination);
     hfVad = new VadTracker();
     await api.invoke('mic:set', { active: true });
     if (token !== hfToken || !state?.settings?.handsFree || handsFreePaused) {
@@ -335,19 +390,9 @@ async function startHandsFreeSession(): Promise<void> {
 
 function beginHandsFreeRecording(): void {
   if (hfRecording || hfProcessing || !hfStream) return;
-  try {
-    hfChunks = [];
-    const rec = new MediaRecorder(hfStream);
-    hfRecorder = rec;
-    hfRecording = true;
-    rec.ondataavailable = (event) => {
-      if (event.data.size) hfChunks.push(event.data);
-    };
-    rec.start();
-  } catch {
-    hfRecording = false;
-    hfRecorder = null;
-  }
+  hfRecording = true;
+  const preRoll = hfPreRoll ? hfPreRoll.drain() : [];
+  hfPcmChunks = preRoll;
 }
 
 function beginBargeIn(): void {
@@ -390,20 +435,6 @@ function hfTick(): void {
   if (event === 'speech-start') beginHandsFreeRecording();
 }
 
-function stopRecorderToBlob(rec: MediaRecorder | null, chunks: Blob[]): Promise<Blob | null> {
-  if (!rec) return Promise.resolve(null);
-  const type = rec.mimeType || 'audio/webm';
-  if (rec.state === 'inactive') return Promise.resolve(new Blob(chunks, { type }));
-  return new Promise((resolve) => {
-    rec.onstop = () => resolve(new Blob(chunks, { type }));
-    try {
-      rec.stop();
-    } catch {
-      resolve(new Blob(chunks, { type }));
-    }
-  });
-}
-
 function wavIsSilent(wav: ArrayBuffer): boolean {
   if (wav.byteLength <= 44) return true;
   const view = new DataView(wav);
@@ -422,39 +453,66 @@ function isSilentTranscriptionError(message: string): boolean {
   return lower.includes('nothing was heard') || lower.includes('too short');
 }
 
-async function transcribeWav(wav: ArrayBuffer, token: number): Promise<any> {
-  const bytes = new Uint8Array(wav);
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
   let binary = '';
   const step = 0x8000;
   for (let i = 0; i < bytes.length; i += step) {
     binary += String.fromCharCode(...bytes.subarray(i, i + step));
   }
-  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
-  if (token !== hfToken) return { ok: false, stopped: true };
-  return result;
+  return btoa(binary);
+}
+
+async function invokeTranscribe(wav: ArrayBuffer): Promise<any> {
+  return api.invoke('voice:transcribe', { data: arrayBufferToBase64(wav), format: 'wav' });
+}
+
+async function transcribeWavWithTimeout(
+  wav: ArrayBuffer,
+  token: number,
+  timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+): Promise<{ timedOut: boolean; stopped?: boolean; result?: any }> {
+  let timer = 0;
+  try {
+    const outcome = await Promise.race([
+      invokeTranscribe(wav).then((result) => ({ timedOut: false as const, result })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = window.setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+    if (outcome.timedOut) return { timedOut: true };
+    if (token !== hfToken) return { timedOut: false, stopped: true };
+    return { timedOut: false, result: outcome.result };
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
 }
 
 async function finishHandsFreeUtterance(): Promise<void> {
   if (!hfRecording) return;
   const token = hfToken;
   hfRecording = false;
-  const rec = hfRecorder;
-  hfRecorder = null;
-  const chunks = hfChunks;
-  hfChunks = [];
-  const blob = await stopRecorderToBlob(rec, chunks);
-  if (token !== hfToken) return;
+  const utteranceChunks = hfPcmChunks;
+  hfPcmChunks = [];
+  const sampleRate = hfContext?.sampleRate || 48000;
   hfProcessing = true;
   try {
     setLevel(0);
-    if (!blob || !blob.size) return;
-    const wav = await blobToWav(blob);
-    if (token !== hfToken) return;
+    if (!utteranceChunks.length) return;
+    const wav = encodePcmToWav(utteranceChunks, sampleRate, 16000);
     if (!wav || wavIsSilent(wav)) return;
-    const result = await transcribeWav(wav, token);
-    if (token !== hfToken || result?.stopped) return;
-    if (!result.ok) {
-      const message = String(result.message || 'Speech could not be transcribed.');
+    const outcome = await transcribeWavWithTimeout(wav, token);
+    if (token !== hfToken || outcome.stopped) return;
+    if (outcome.timedOut) {
+      void api.invoke('voice:abort');
+      hfProcessing = false;
+      hfVad?.reset();
+      setAssistantError('Speech took too long to process. Try again.');
+      return;
+    }
+    const result = outcome.result;
+    if (!result?.ok) {
+      const message = String(result?.message || 'Speech could not be transcribed.');
       if (!isSilentTranscriptionError(message)) setAssistantError(message);
       return;
     }
@@ -465,7 +523,7 @@ async function finishHandsFreeUtterance(): Promise<void> {
     ($('hero-prompt') as HTMLInputElement).value = text;
     await sendPrompt(text);
   } catch {
-    // A failed hands-free pass should not stop the listening loop.
+    if (token === hfToken) setAssistantError('Speech could not be transcribed. Try again.');
   } finally {
     if (token === hfToken) {
       hfProcessing = false;
@@ -477,7 +535,7 @@ async function finishHandsFreeUtterance(): Promise<void> {
 function maybeResumeHandsFree(): void {
   if (!state?.settings?.handsFree || handsFreePaused) return;
   if (state.pendingApproval) return;
-  if (hfRecording || hfProcessing || recorder || media) return;
+  if (hfRecording || hfProcessing || talkActive || media) return;
   if (jobActive() || awaitingReply) return;
   if (audioIsActive()) {
     replyAudioPending = true;
@@ -507,7 +565,7 @@ function renderAssistant(): void {
   $('orb-label').textContent = label;
   const handsFree = Boolean(state.settings?.handsFree);
   const micFlag = $('mic-flag');
-  micFlag.hidden = !state.micActive;
+  micFlag.hidden = !state.micActive || handsFree;
   micFlag.textContent = handsFree ? 'Listening (hands-free)' : 'Microphone on';
   const banner = $('handsfree-banner');
   banner.hidden = !handsFree;
@@ -541,6 +599,7 @@ function renderAssistant(): void {
   else $('cost').textContent = cost?.note || 'Cost not available';
   const limit = state.settings?.stepLimit || 0;
   $('progress').textContent = state.currentJob ? `${items.length} of ${limit} steps` : '';
+  syncErrorRow();
 }
 
 function renderShelves(): void {
@@ -675,6 +734,7 @@ function renderPanel(): void {
           <pre id="notices" hidden></pre>
           <div class="row">
             <button type="button" id="save-settings">Save settings</button>
+            <span id="settings-status" class="note" aria-live="polite"></span>
             <button type="button" id="backup">Backup</button>
             <button type="button" id="load-backup">Load backup</button>
             <button type="button" id="close-panel">Close</button>
@@ -683,14 +743,25 @@ function renderPanel(): void {
       </div>
     `;
     (document.getElementById('appearance') as HTMLSelectElement).value = state.settings.appearance;
+    populateSettingsSelects();
     fillVoices();
     void fillModels();
     document.getElementById('save-key')?.addEventListener('click', async () => {
-      const key = (document.getElementById('key') as HTMLInputElement).value;
+      const keyInput = document.getElementById('key') as HTMLInputElement;
+      const key = keyInput.value;
       const remember = (document.getElementById('remember-key') as HTMLInputElement).checked;
       const result = await api.invoke('key:save', { key, remember });
-      (document.getElementById('key-status') as HTMLElement).textContent = result.message;
-      (document.getElementById('key') as HTMLInputElement).value = '';
+      const status = document.getElementById('key-status');
+      if (status) status.textContent = result.message || keyStatusText(state);
+      keyInput.value = '';
+      if (result.ok) {
+        keyInput.placeholder = 'A key is saved';
+        const latest = await api.invoke('state:get');
+        if (latest) {
+          state = latest;
+          syncSettingsKeyUi();
+        }
+      }
       void fillModels();
     });
     document.getElementById('test-key')?.addEventListener('click', async () => {
@@ -732,6 +803,15 @@ function renderPanel(): void {
         handsFree,
       });
       applyHandsFreeLocal(handsFree);
+      const status = document.getElementById('settings-status');
+      if (status) {
+        status.textContent = 'Saved';
+        if (settingsStatusTimer) window.clearTimeout(settingsStatusTimer);
+        settingsStatusTimer = window.setTimeout(() => {
+          const current = document.getElementById('settings-status');
+          if (current) current.textContent = '';
+        }, 2500);
+      }
     });
     document.getElementById('hands-free')?.addEventListener('change', (event) => {
       void setHandsFree((event.currentTarget as HTMLInputElement).checked);
@@ -767,44 +847,115 @@ function renderPanel(): void {
       box.textContent = String(await api.invoke('voice:notices'));
     });
   } else if (panelMode === 'history') {
-    panel.innerHTML = `<div class="settings-shell"><h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list"></ol></div>`;
-    fillPlainList('history-list', state.history);
+    panel.innerHTML = `<div class="settings-shell"><h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list" class="panel-list"></ol></div>`;
+    fillPlainList('history-list', state.history, 'No history yet.');
     document.getElementById('clear-history')?.addEventListener('click', () => api.invoke('history:clear'));
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'bookmarks') {
-    panel.innerHTML = `<div class="settings-shell"><h2>Bookmarks</h2><button type="button" id="close-panel">Close</button><ol id="bookmark-list"></ol></div>`;
-    fillPlainList('bookmark-list', state.bookmarks);
+    panel.innerHTML = `<div class="settings-shell"><h2>Bookmarks</h2><button type="button" id="close-panel">Close</button><ol id="bookmark-list" class="panel-list"></ol></div>`;
+    fillPlainList('bookmark-list', state.bookmarks, 'No bookmarks yet.');
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'downloads') {
-    panel.innerHTML = `<div class="settings-shell"><h2>Downloads</h2><button type="button" id="close-panel">Close</button><ol id="download-list"></ol></div>`;
+    panel.innerHTML = `<div class="settings-shell"><h2>Downloads</h2><button type="button" id="close-panel">Close</button><ol id="download-list" class="panel-list"></ol></div>`;
     const list = document.getElementById('download-list') as HTMLOListElement;
-    for (const item of state.downloads) {
-      const li = document.createElement('li');
-      const pct = item.total ? Math.round((item.received / item.total) * 100) : 0;
-      li.textContent = `${item.filename} ${item.state} ${pct}%`;
-      list.appendChild(li);
+    if (!state.downloads.length) {
+      const empty = document.createElement('p');
+      empty.className = 'panel-empty';
+      empty.textContent = 'No downloads yet.';
+      list.appendChild(empty);
+    } else {
+      for (const item of state.downloads) {
+        const li = document.createElement('li');
+        li.className = 'panel-list-item';
+        const title = document.createElement('span');
+        title.className = 'panel-item-title';
+        title.textContent = item.filename;
+        const meta = document.createElement('span');
+        meta.className = 'panel-item-url';
+        const pct = item.total ? Math.round((item.received / item.total) * 100) : 0;
+        meta.textContent = `${item.state} ${pct}%`;
+        li.appendChild(title);
+        li.appendChild(meta);
+        list.appendChild(li);
+      }
     }
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   } else if (panelMode === 'jobs') {
-    panel.innerHTML = `<div class="settings-shell"><h2>Job history</h2><button type="button" id="close-panel">Close</button><ol id="job-list"></ol></div>`;
+    panel.innerHTML = `<div class="settings-shell"><h2>Job history</h2><button type="button" id="close-panel">Close</button><ol id="job-list" class="panel-list"></ol></div>`;
     const list = document.getElementById('job-list') as HTMLOListElement;
-    for (const job of state.jobs) {
-      const li = document.createElement('li');
-      const cost = job.cost?.known ? `$${Number(job.cost.usd).toFixed(4)}` : 'Cost not available';
-      li.textContent = `${job.prompt} (${job.status}, ${cost})`;
-      list.appendChild(li);
+    if (!state.jobs.length) {
+      const empty = document.createElement('p');
+      empty.className = 'panel-empty';
+      empty.textContent = 'No jobs yet.';
+      list.appendChild(empty);
+    } else {
+      for (const job of state.jobs) {
+        const li = document.createElement('li');
+        li.className = 'panel-list-item';
+        const title = document.createElement('span');
+        title.className = 'panel-item-title';
+        title.textContent = job.prompt;
+        const meta = document.createElement('span');
+        meta.className = 'panel-item-url';
+        const cost = job.cost?.known ? `$${Number(job.cost.usd).toFixed(4)}` : 'Cost not available';
+        meta.textContent = `${job.status}, ${cost}`;
+        li.appendChild(title);
+        li.appendChild(meta);
+        list.appendChild(li);
+      }
     }
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
   }
 }
 
-function fillPlainList(id: string, items: { title: string; url: string }[]): void {
-  const list = document.getElementById(id) as HTMLOListElement;
+function fillPlainList(id: string, items: { title: string; url: string }[], emptyText: string): void {
+  const list = document.getElementById(id) as HTMLOListElement | null;
+  if (!list) return;
+  list.innerHTML = '';
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'panel-empty';
+    empty.textContent = emptyText;
+    list.appendChild(empty);
+    return;
+  }
   for (const item of items) {
     const li = document.createElement('li');
+    li.className = 'panel-list-item';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = `${item.title} ${item.url}`;
+    btn.className = 'panel-item-btn';
+    const url = String(item.url || '');
+    const rawTitle = String(item.title || '').trim();
+    let titleText = rawTitle;
+    let showUrl = Boolean(rawTitle) && rawTitle !== url;
+    if (!rawTitle || rawTitle === url) {
+      let host = '';
+      try {
+        host = new URL(url).hostname;
+      } catch {
+        host = '';
+      }
+      if (host && host !== url) {
+        titleText = host;
+        showUrl = true;
+      } else {
+        titleText = url;
+        showUrl = false;
+      }
+    }
+    if (titleText) {
+      const title = document.createElement('span');
+      title.className = 'panel-item-title';
+      title.textContent = titleText;
+      btn.appendChild(title);
+    }
+    if (showUrl && url) {
+      const address = document.createElement('span');
+      address.className = 'panel-item-url';
+      address.textContent = url;
+      btn.appendChild(address);
+    }
     btn.addEventListener('click', () => {
       void api.invoke('history:open', { url: item.url });
       closePanel();
@@ -812,6 +963,23 @@ function fillPlainList(id: string, items: { title: string; url: string }[]): voi
     li.appendChild(btn);
     list.appendChild(li);
   }
+}
+
+function populateSettingsSelects(): void {
+  const chat = state.settings.chatModel || '';
+  fillSelect('chat-model', [{ id: chat, name: chat || 'Loading models...' }], chat);
+  const stt = state.settings.sttModel || 'builtin';
+  const sttItems: { id: string; name: string; free?: boolean }[] = [
+    { id: 'builtin', name: 'Built-in, on this computer' },
+  ];
+  if (stt !== 'builtin') sttItems.push({ id: stt, name: stt });
+  fillSelect('stt-model', sttItems, stt);
+  const tts = state.settings.ttsModel || 'builtin';
+  const ttsItems: { id: string; name: string; free?: boolean }[] = [
+    { id: 'builtin', name: 'Built-in British voice, on this computer' },
+  ];
+  if (tts !== 'builtin') ttsItems.push({ id: tts, name: tts });
+  fillSelect('tts-model', ttsItems, tts);
 }
 
 async function fillModels(): Promise<void> {
@@ -882,7 +1050,7 @@ function fillSelect(id: string, items: { id: string; name: string; free?: boolea
   for (const item of items) {
     const option = document.createElement('option');
     option.value = item.id;
-    option.textContent = item.free ? `${item.name} (Free)` : item.name;
+    option.textContent = item.free && !/\(free\)/i.test(item.name) ? `${item.name} (Free)` : item.name;
     select.appendChild(option);
   }
   if (value) select.value = value;
@@ -901,6 +1069,7 @@ function openPanel(mode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'j
   settingsBuilt = false;
   ($('app-menu') as HTMLElement).hidden = true;
   renderPanel();
+  $('panel').scrollTop = 0;
 }
 
 function renderFind(): void {
@@ -928,71 +1097,72 @@ function setLevel(level: number): void {
   }
 }
 
-function discardRecording(): void {
-  talkToken += 1;
-  if (recorder && recorder.state !== 'inactive') {
-    try {
-      recorder.stop();
-    } catch {
-      // The recorder may already have stopped.
-    }
+function teardownTalkCapture(clearChunks = true): void {
+  if (levelTimer) {
+    cancelAnimationFrame(levelTimer);
+    levelTimer = 0;
   }
-  recorder = null;
-  chunks = [];
-  media?.getTracks().forEach((track) => track.stop());
-  media = null;
-  cancelAnimationFrame(levelTimer);
-  setLevel(0);
+  if (talkScript) {
+    try {
+      talkScript.onaudioprocess = null;
+      talkScript.disconnect();
+    } catch {
+      // The script processor may already be disconnected.
+    }
+    talkScript = null;
+  }
+  if (talkGain) {
+    try {
+      talkGain.disconnect();
+    } catch {
+      // The gain node may already be disconnected.
+    }
+    talkGain = null;
+  }
+  if (talkSource) {
+    try {
+      talkSource.disconnect();
+    } catch {
+      // The source may already be disconnected.
+    }
+    talkSource = null;
+  }
+  if (analyser) {
+    try {
+      analyser.disconnect();
+    } catch {
+      // The analyser may already be disconnected.
+    }
+    analyser = null;
+  }
+  if (media) {
+    media.getTracks().forEach((track) => track.stop());
+    media = null;
+  }
   if (audioContext) {
     void audioContext.close();
     audioContext = null;
   }
-  analyser = null;
+  talkRecording = false;
+  talkActive = false;
+  if (clearChunks) talkChunks = [];
+  setLevel(0);
+}
+
+function discardRecording(): void {
+  talkToken += 1;
+  teardownTalkCapture(true);
   void api.invoke('mic:set', { active: false });
 }
 
-async function startTalk(): Promise<void> {
-  const token = talkToken;
-  clearAssistantError();
-  stopHandsFreeSession();
-  stopAudioPlayback();
-  void api.stopSpeaking();
-  try {
-    media = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch (error) {
-    const err = $('assistant-error');
-    err.hidden = false;
-    const name = (error as { name?: string }).name;
-    err.textContent = name === 'NotFoundError' ? 'No microphone was found.' : 'Microphone access was denied.';
-    return;
-  }
-  if (token !== talkToken) {
-    media.getTracks().forEach((track) => track.stop());
-    media = null;
-    return;
-  }
-  await api.invoke('mic:set', { active: true });
-  void api.invoke('voice:prepare');
-  chunks = [];
-  recorder = new MediaRecorder(media);
-  recorder.ondataavailable = (event) => {
-    if (event.data.size) chunks.push(event.data);
-  };
-  recorder.start();
-  if (audioContext) void audioContext.close();
-  audioContext = new AudioContext();
-  const source = audioContext.createMediaStreamSource(media);
-  analyser = audioContext.createAnalyser();
-  source.connect(analyser);
-  const data = new Uint8Array(analyser.fftSize);
+function startTalkLevelMeter(): void {
+  if (!analyser) return;
+  const data = new Float32Array(analyser.fftSize);
   const tick = () => {
     if (!analyser) return;
-    analyser.getByteTimeDomainData(data);
+    analyser.getFloatTimeDomainData(data);
     let sum = 0;
-    for (const value of data) {
-      const v = (value - 128) / 128;
-      sum += v * v;
-    }
+    for (const value of data) sum += value * value;
     const level = Math.min(1, Math.sqrt(sum / data.length) * 4);
     setLevel(level);
     levelTimer = window.requestAnimationFrame(tick);
@@ -1000,91 +1170,94 @@ async function startTalk(): Promise<void> {
   tick();
 }
 
-async function stopTalk(): Promise<void> {
-  if (!recorder) return;
-  const token = talkToken;
-  const active = recorder;
-  const done = new Promise<Blob>((resolve) => {
-    active.onstop = () => resolve(new Blob(chunks, { type: active.mimeType || 'audio/webm' }));
-  });
-  active.stop();
-  media?.getTracks().forEach((track) => track.stop());
-  media = null;
-  cancelAnimationFrame(levelTimer);
-  setLevel(0);
-  if (audioContext) {
-    void audioContext.close();
-    audioContext = null;
-  }
-  analyser = null;
-  await api.invoke('mic:set', { active: false });
-  const blob = await done;
-  recorder = null;
-  if (token !== talkToken) return;
-  const wav = await blobToWav(blob);
-  if (token !== talkToken) return;
-  if (!wav) {
-    const err = $('assistant-error');
-    err.hidden = false;
-    err.textContent = 'The recording could not be read.';
+async function startTalk(): Promise<void> {
+  const token = ++talkToken;
+  clearAssistantError();
+  stopHandsFreeSession();
+  stopAudioPlayback();
+  void api.stopSpeaking();
+  talkActive = true;
+  try {
+    media = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (token === talkToken) {
+      talkActive = false;
+      const name = (error as { name?: string }).name;
+      setAssistantError(name === 'NotFoundError' ? 'No microphone was found.' : 'Microphone access was denied.');
+    }
     return;
   }
-  const bytes = new Uint8Array(wav);
-  let binary = '';
-  for (const value of bytes) binary += String.fromCharCode(value);
-  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
+  if (token !== talkToken) {
+    media.getTracks().forEach((track) => track.stop());
+    media = null;
+    return;
+  }
+  talkChunks = [];
+  try {
+    if (audioContext) void audioContext.close();
+    audioContext = new AudioContext();
+    if (audioContext.state === 'suspended') void audioContext.resume();
+    talkSampleRate = audioContext.sampleRate || 48000;
+    const source = audioContext.createMediaStreamSource(media);
+    talkSource = source;
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    const script = audioContext.createScriptProcessor(2048, 1, 1);
+    talkScript = script;
+    script.onaudioprocess = (event) => {
+      if (!talkRecording) return;
+      const input = event.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+      talkChunks.push(copy);
+    };
+    const gain = audioContext.createGain();
+    gain.gain.value = 0;
+    talkGain = gain;
+    source.connect(script);
+    script.connect(gain);
+    gain.connect(audioContext.destination);
+    talkRecording = true;
+    startTalkLevelMeter();
+  } catch {
+    teardownTalkCapture(true);
+    if (token === talkToken) setAssistantError('The microphone could not be started.');
+    return;
+  }
+  void api.invoke('mic:set', { active: true });
+  void api.invoke('voice:prepare');
+}
+
+async function stopTalk(): Promise<void> {
+  if (!talkActive && !talkRecording) return;
+  if (!talkRecording) {
+    talkToken += 1;
+    talkActive = false;
+    return;
+  }
+  const token = talkToken;
+  talkActive = false;
+  await new Promise((resolve) => window.setTimeout(resolve, 120));
   if (token !== talkToken) return;
-  if (!result.ok) {
-    const err = $('assistant-error');
-    err.hidden = false;
-    err.textContent = result.message;
+  const captured = talkChunks;
+  talkChunks = [];
+  const sampleRate = talkSampleRate;
+  teardownTalkCapture(false);
+  void api.invoke('mic:set', { active: false });
+  const wav = encodePcmToWav(captured, sampleRate, 16000);
+  if (token !== talkToken) return;
+  const result = await invokeTranscribe(wav);
+  if (token !== talkToken) return;
+  if (!result?.ok) {
+    setAssistantError(String(result?.message || 'Speech could not be transcribed.'));
     return;
   }
   clearAssistantError();
-  ($('prompt') as HTMLTextAreaElement).value = result.text;
-  ($('hero-prompt') as HTMLInputElement).value = result.text;
-  await sendPrompt(result.text);
-}
-
-async function blobToWav(blob: Blob): Promise<ArrayBuffer | null> {
-  try {
-    const context = new AudioContext();
-    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
-    await context.close();
-    const frames = Math.max(1, Math.round(decoded.duration * 16000));
-    const offline = new OfflineAudioContext(1, frames, 16000);
-    const source = offline.createBufferSource();
-    source.buffer = decoded;
-    source.connect(offline.destination);
-    source.start();
-    const rendered = await offline.startRendering();
-    const samples = rendered.getChannelData(0);
-    const buffer = new ArrayBuffer(44 + samples.length * 2);
-    const view = new DataView(buffer);
-    const write = (offset: number, text: string) => {
-      for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
-    };
-    write(0, 'RIFF');
-    view.setUint32(4, 36 + samples.length * 2, true);
-    write(8, 'WAVE');
-    write(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, 16000, true);
-    view.setUint32(28, 32000, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    write(36, 'data');
-    view.setUint32(40, samples.length * 2, true);
-    for (let i = 0; i < samples.length; i += 1) {
-      const sample = Math.max(-1, Math.min(1, samples[i]));
-      view.setInt16(44 + i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
-    }
-    return buffer;
-  } catch {
-    return null;
-  }
+  const text = String(result.text || '');
+  ($('prompt') as HTMLTextAreaElement).value = text;
+  ($('hero-prompt') as HTMLInputElement).value = text;
+  await sendPrompt(text);
 }
 
 async function sendPrompt(text: string): Promise<void> {
@@ -1098,8 +1271,11 @@ async function sendPrompt(text: string): Promise<void> {
     const err = $('assistant-error');
     err.hidden = false;
     err.textContent = result.message;
+    syncErrorRow();
     return;
   }
+  ($('prompt') as HTMLTextAreaElement).value = '';
+  ($('hero-prompt') as HTMLInputElement).value = '';
   awaitingReply = true;
 }
 
@@ -1110,17 +1286,17 @@ function bindTalk(button: HTMLElement): void {
   };
   const release = () => {
     button.setAttribute('aria-pressed', 'false');
-    if (recorder) void stopTalk();
+    if (talkActive) void stopTalk();
   };
   button.addEventListener('mousedown', press);
   button.addEventListener('mouseup', release);
   button.addEventListener('mouseleave', () => {
-    if (recorder) release();
+    if (talkActive) release();
   });
   button.addEventListener('keydown', (event) => {
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
-      if (!recorder) press();
+      if (!talkActive) press();
     }
   });
   button.addEventListener('keyup', (event) => {
@@ -1166,7 +1342,13 @@ function bind(): void {
   $('btn-menu').addEventListener('click', () => {
     const menu = $('app-menu') as HTMLElement;
     menu.hidden = !menu.hidden;
-    void api.invoke('ui:panel', { open: !menu.hidden });
+  });
+  document.addEventListener('click', (event) => {
+    const menu = $('app-menu') as HTMLElement;
+    if (menu.hidden) return;
+    const target = event.target as Node | null;
+    if (target && (menu.contains(target) || $('btn-menu').contains(target))) return;
+    menu.hidden = true;
   });
   document.querySelectorAll('#app-menu [data-panel]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -1188,6 +1370,10 @@ function bind(): void {
     void sendPrompt(text);
   });
   $('btn-stop').addEventListener('click', stopAll);
+  $('btn-dismiss-error').addEventListener('click', () => {
+    clearAssistantError();
+    void api.invoke('assistant:clear-error');
+  });
   $('btn-hands-free').addEventListener('click', () => {
     void setHandsFree(!state?.settings?.handsFree);
   });
@@ -1223,6 +1409,10 @@ function bind(): void {
   });
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !($('app-menu') as HTMLElement).hidden) {
+      ($('app-menu') as HTMLElement).hidden = true;
+      return;
+    }
     const ctrl = event.ctrlKey || event.metaKey;
     if (ctrl && event.key.toLowerCase() === 'l') {
       event.preventDefault();
@@ -1230,7 +1420,7 @@ function bind(): void {
     }
     if (ctrl && event.key.toLowerCase() === 't') {
       event.preventDefault();
-      void api.invoke('tab:new', {});
+      openNewTab();
     }
     if (ctrl && event.key.toLowerCase() === 'w') {
       event.preventDefault();
@@ -1256,12 +1446,12 @@ function bind(): void {
       event.preventDefault();
       void api.invoke('zoom:set', { zoom: 1 });
     }
-    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || recorder)) {
+    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || talkActive || media)) {
       stopAll();
     }
     if (ctrl && event.shiftKey && event.key.toLowerCase() === 'm') {
       event.preventDefault();
-      if (recorder) void stopTalk();
+      if (talkActive) void stopTalk();
       else void startTalk();
     }
     if (ctrl && event.key.toLowerCase() === 'h') {
@@ -1279,14 +1469,14 @@ function bind(): void {
   });
   api.onShortcut((payload) => {
     if (payload.key === 'l') ($('address') as HTMLInputElement).focus();
-    if (payload.key === 't') void api.invoke('tab:new', {});
+    if (payload.key === 't') openNewTab();
     if (payload.key === 'w') void api.invoke('tab:close', {});
     if (payload.key === 'r') void api.invoke('nav:reload');
     if (payload.key === 'f') setFindOpen(true);
     if (payload.key === 'h') openPanel('history');
     if (payload.key === 'j') openPanel('downloads');
     if (payload.key === 'm' && payload.shift) {
-      if (recorder) void stopTalk();
+      if (talkActive) void stopTalk();
       else void startTalk();
     }
     if (payload.key === 'o' && payload.shift) openPanel('bookmarks');
@@ -1358,7 +1548,7 @@ api.onAudioStop((payload) => {
     awaitingReply = false;
     replyAudioPending = false;
     stopHandsFreeSession();
-    if (recorder || media) discardRecording();
+    if (talkActive || media) discardRecording();
   }
 });
 api.onReplyFinished(() => {
