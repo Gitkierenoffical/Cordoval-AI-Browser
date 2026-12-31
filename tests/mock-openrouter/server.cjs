@@ -197,6 +197,7 @@ function startMock(port = 0) {
         { prompt: /otp field/i, type: /(c\d+): input/, text: '123456' },
         { prompt: /spa enter/i, enter: /(c\d+): input/ },
         { prompt: /mutate form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
+        { prompt: /hidden value/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
         { prompt: /open checkout/i, navigate: true },
         { prompt: /new tab/i, tab: true },
         { prompt: /upload file/i, click: /(c\d+): input file/, label: 'harmless' },

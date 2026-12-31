@@ -87,6 +87,23 @@ test('Enter outside a form asks before the page can send', async () => {
   pages.server.close();
 });
 
+test('approval is void when a hidden form value changes', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/hidden-value.html`);
+  await win.fill('#prompt', 'hidden value');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  const tab = pageWindow(app, 'hidden-value.html');
+  if (!tab) throw new Error('Hidden value page did not open.');
+  await tab.evaluate(() => (window as any).changeHidden());
+  await overlay.click('#overlay-confirm');
+  await expect(win.locator('#steps')).toContainText('page changed', { timeout: 20000 });
+  expect(pages.hits.submitted).toBe(0);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
 test('approval is void when the form destination changes', async () => {
   const { app, win, mock, pages } = await launch();
   await openPage(win, `http://127.0.0.1:${pages.port}/mutate.html`);
@@ -333,6 +350,24 @@ test('Stop while recording throws the recording away', async () => {
   await talk.dispatchEvent('mouseup');
   await win.waitForTimeout(1500);
   await expect(win.locator('#prompt')).toHaveValue('');
+  await expect(win.locator('#steps')).not.toContainText('Reading the page');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('Escape throws away a recording while a page has focus', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/long-speech.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  const talk = win.locator('#btn-talk');
+  await talk.dispatchEvent('mousedown');
+  await expect(win.locator('#btn-stop')).toBeVisible({ timeout: 10000 });
+  await win.evaluate(async () => (window as any).cordoval.invoke('test:page-escape'));
+  await talk.dispatchEvent('mouseup');
+  await win.waitForTimeout(1500);
+  const prompt = await win.evaluate(() => (document.getElementById('prompt') as HTMLTextAreaElement).value);
+  expect(prompt).toBe('');
   await expect(win.locator('#steps')).not.toContainText('Reading the page');
   await app.close();
   mock.server.close();
