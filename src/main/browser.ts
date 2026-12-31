@@ -212,7 +212,6 @@ export class BrowserController {
     this.hideOverlay();
     this.window?.webContents.send('audio:stop');
     this.transcribeAbort?.abort();
-    this.transcribeAbort = null;
     this.voiceBusy = false;
     this.activeTab()?.view.webContents.stop();
     this.publish();

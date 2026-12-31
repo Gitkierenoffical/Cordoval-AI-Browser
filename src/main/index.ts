@@ -212,7 +212,7 @@ function registerIpc(): void {
         const result = await voiceEngine.transcribe(pcm);
         browser.voiceBusy = false;
         browser.publish();
-        if (browser.transcribeAbort.signal.aborted) return { ok: false, message: 'Stopped.' };
+        if (!browser.transcribeAbort || browser.transcribeAbort.signal.aborted) return { ok: false, message: 'Stopped.' };
         if (!result.ok) return { ok: false, message: result.message || 'Speech could not be transcribed.' };
         if (!result.text) return { ok: false, message: 'Nothing was heard. Try again and speak clearly.' };
         return { ok: true, text: result.text };
