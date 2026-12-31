@@ -136,8 +136,8 @@ export async function listChatModels(query = '', signal?: AbortSignal): Promise<
   }));
 }
 
-export async function pickDefaultChatModel(preferFree = false): Promise<string> {
-  const response = await request('/api/v1/models', { method: 'GET' }, false);
+export async function pickDefaultChatModel(preferFree = false, signal?: AbortSignal): Promise<string> {
+  const response = await request('/api/v1/models', { method: 'GET' }, false, signal);
   if (!response.ok) throw mapStatus(response.status, await response.text());
   const json = (await response.json()) as { data?: RawModel[] };
   return chooseDefaultModel(filterChatModels(json.data ?? [], false), preferFree);
@@ -153,7 +153,7 @@ export async function ensureChatModelForAccount(signal?: AbortSignal): Promise<s
   }
   const currentIsFree = current.endsWith(':free');
   if (current && (credit !== 'none' || currentIsFree)) return current;
-  const chosen = await pickDefaultChatModel(credit === 'none');
+  const chosen = await pickDefaultChatModel(credit === 'none', signal);
   if (chosen) updateSettings({ chatModel: chosen });
   return chosen || current;
 }

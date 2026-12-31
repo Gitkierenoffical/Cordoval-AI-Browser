@@ -69,6 +69,38 @@ function raisedByModel(label: string | undefined): boolean {
   return RISKY_WORDS.test(label) || /password|payment|card|sign.?in/i.test(label);
 }
 
+function clearlyHarmless(element: ElementSnapshot | null): boolean {
+  if (!element) return false;
+  const role = (element.role || '').toLowerCase();
+  const tag = (element.tag || '').toLowerCase();
+  const type = (element.type || '').toLowerCase();
+  const label = `${element.text || ''} ${element.label || ''}`.replace(/\s+/g, ' ').trim();
+  if (!label) return false;
+  if (RISKY_WORDS.test(label) || RISKY_WORDS.test(element.href || '') || RISKY_WORDS.test(element.formAction || '')) return false;
+  if (element.isSubmit || type === 'submit' || type === 'image' || type === 'file') return false;
+  const method = (element.formMethod || '').toLowerCase();
+  if (method && method !== 'get') return false;
+  if (role === 'tab' || tag === 'summary') return true;
+  return /^(next|next page|previous|previous page|prev|more|show more|load more|expand|collapse|close|dismiss|search|find|menu|open menu)$/i.test(label) || /^page \d+$/i.test(label);
+}
+
+export function isTelemetryRequest(raw: string, resourceType: string): boolean {
+  if (resourceType === 'cspReport') return true;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    const path = `${url.pathname} ${url.search}`.toLowerCase();
+    if (/(^|\.)(google-analytics\.com|googletagmanager\.com|doubleclick\.net|facebook\.net|hotjar\.com|sentry\.io|clarity\.ms|scorecardresearch\.com|nr-data\.net|mixpanel\.com|segment\.io|segment\.com|amplitude\.com)$/.test(host)) {
+      return true;
+    }
+    if (/\/(analytics|telemetry|beacon|collect|csp-report|g\/collect)(\/|$|\?)/.test(url.pathname.toLowerCase())) return true;
+    if (resourceType === 'ping' && /(analytics|telemetry|beacon|collect|metrics)/.test(`${host} ${path}`)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function plainNavigation(element: ElementSnapshot | null): boolean {
   if (!element) return false;
   const tag = (element.tag || '').toLowerCase();
@@ -118,11 +150,11 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
         };
       }
       const actionUrl = /(checkout|confirm|delete|remove|purchase|payment|signin|sign-in|login)/.test(`${url.pathname} ${url.search}`.toLowerCase());
-      if (snapshot.kind === 'tab' || actionUrl || RISKY_WORDS.test(snapshot.url) || snapshot.uncertain) {
+      if (actionUrl || RISKY_WORDS.test(snapshot.url) || snapshot.uncertain) {
         return {
           needsApproval: true,
           blocked: false,
-          reason: snapshot.kind === 'tab' ? 'This would open a new tab.' : 'This address may send, buy, delete, submit or sign in.',
+          reason: 'This address may send, buy, delete, submit or sign in.',
           actionLabel: snapshot.kind === 'tab' ? 'Open a new tab' : 'Open an address',
           dataSummary: snapshot.url,
         };
@@ -168,24 +200,33 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
   const tag = (element?.tag || '').toLowerCase();
   const role = (element?.role || '').toLowerCase();
 
+  const searchField =
+    type === 'search' ||
+    role === 'searchbox' ||
+    /^(q|query|search|s)$/i.test(element?.name || '') ||
+    /search/i.test(`${element?.label || ''} ${element?.text || ''}`);
+  const searchEnter = snapshot.kind === 'key' && snapshot.key === 'Enter' && searchField && (method === '' || method === 'get') && !RISKY_WORDS.test(text);
+
   const formSubmit =
     snapshot.kind === 'submit' ||
     element?.isSubmit ||
     type === 'submit' ||
     type === 'image' ||
-    (snapshot.kind === 'key' && snapshot.key === 'Enter');
+    (snapshot.kind === 'key' && snapshot.key === 'Enter' && !searchEnter);
 
+  const harmless = clearlyHarmless(element);
   const scripted =
     snapshot.kind === 'click' &&
     !plainNavigation(element) &&
-    (tag === 'button' || tag === 'input' || tag === 'summary' || role === 'button' || role === 'menuitem' || role === 'link' || !element?.text);
+    !harmless &&
+    (tag === 'button' || tag === 'input' || tag === 'summary' || role === 'button' || role === 'menuitem' || role === 'link' || role === 'tab' || !element?.text);
 
   const riskyControl = RISKY_WORDS.test(text) || RISKY_WORDS.test(href) || RISKY_WORDS.test(element?.formAction || '');
   const mailto = href.toLowerCase().startsWith('mailto:');
   const external = href !== '' && !href.startsWith('http:') && !href.startsWith('https:') && !href.startsWith('#') && !href.startsWith('/');
   const paymentField = element ? isSensitiveField(element) && snapshot.kind !== 'type' : false;
   const nonGet = method !== '' && method !== 'get';
-  const unclear = Boolean(snapshot.uncertain || element?.uncertain || (snapshot.kind === 'click' && !plainNavigation(element) && !scripted && tag !== 'a'));
+  const unclear = Boolean(snapshot.uncertain || element?.uncertain || (snapshot.kind === 'click' && !plainNavigation(element) && !harmless && !scripted && tag !== 'a'));
 
   if (unclear && (snapshot.kind === 'click' || snapshot.kind === 'key')) {
     return {

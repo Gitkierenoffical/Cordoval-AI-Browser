@@ -13,8 +13,9 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
+import { pathToFileURL } from 'node:url';
 import { assistantMayOpen, isPrivateHost, pageLooksBlocked, normaliseAddress } from '../shared/logic/urls';
-import { decideApproval, isExecutableName } from '../shared/logic/approval';
+import { decideApproval, isExecutableName, isTelemetryRequest } from '../shared/logic/approval';
 import { lookup } from 'node:dns/promises';
 import type {
   ApprovalRequest,
@@ -68,7 +69,8 @@ export class BrowserController {
   findMatches = 0;
   chromePanelOpen = false;
   zoom = 1;
-  approvedNetwork: { url: string; until: number } | null = null;
+  approvedNetwork: { url: string; method: string; bind: 'exact' | 'next'; until: number } | null = null;
+  assistantActionUntil = 0;
   overlayQueue: OverlayPayload[] = [];
   overlayBusy = false;
   speechStop = 0;
@@ -79,6 +81,7 @@ export class BrowserController {
   overlayWaiters = new Map<string, (value: string) => void>();
   jobRunning = false;
   private downloadMap = new Map<string, ElectronDownload>();
+  private approvedDownloads = new Set<string>();
 
   constructor() {
     this.assistant = new AssistantController(this);
@@ -142,7 +145,8 @@ export class BrowserController {
   hardenUi(contents: WebContents): void {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event, url) => {
-      const appPage = url.startsWith('file:') && url.includes('/renderer/') && url.endsWith('.html');
+      const allowed = ['index.html', 'overlay.html', 'newtab.html'].map((name) => pathToFileURL(join(rendererDir(), name)).href);
+      const appPage = allowed.includes(url.split('#')[0]);
       if (!appPage && !url.startsWith('cordoval:')) event.preventDefault();
     });
   }
@@ -152,10 +156,10 @@ export class BrowserController {
       const url = new URL(raw);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
       if (isPrivateHost(url.hostname)) return true;
-      const found = await lookup(url.hostname, { all: true });
+      const found = await lookup(url.hostname.replace(/\.$/, ''), { all: true });
       return found.some((item) => isPrivateHost(item.address));
     } catch {
-      return false;
+      return this.jobRunning;
     }
   }
 
@@ -174,22 +178,31 @@ export class BrowserController {
     }
   }
 
-  noteApprovedNetwork(url: string): void {
-    this.approvedNetwork = { url, until: Date.now() + 15000 };
+  noteAssistantAction(): void {
+    this.assistantActionUntil = Date.now() + 8000;
   }
 
-  consumeApprovedNetwork(url: string): boolean {
+  noteApprovedNetwork(url: string, method: string, bind: 'exact' | 'next' = 'exact'): void {
+    this.approvedNetwork = { url, method: method.toUpperCase(), bind, until: Date.now() + 15000 };
+  }
+
+  consumeApprovedNetwork(url: string, method: string): boolean {
     if (!this.approvedNetwork || Date.now() > this.approvedNetwork.until) return false;
-    const approved = this.approvedNetwork.url;
+    const approved = this.approvedNetwork;
+    if (approved.bind === 'next') {
+      this.approvedNetwork = null;
+      return true;
+    }
+    if (approved.method !== method.toUpperCase()) return false;
     try {
       const left = new URL(url);
-      const right = new URL(approved);
+      const right = new URL(approved.url);
       if (left.origin === right.origin && left.pathname === right.pathname) {
         this.approvedNetwork = null;
         return true;
       }
     } catch {
-      if (url === approved) {
+      if (url === approved.url) {
         this.approvedNetwork = null;
         return true;
       }
@@ -197,10 +210,19 @@ export class BrowserController {
     return false;
   }
 
+  resumeAfterApproval(): void {
+    if (!this.jobRunning) {
+      if (this.assistant.state === 'waiting') this.assistant.setState('idle');
+      return;
+    }
+    if (this.assistant.state === 'waiting') this.assistant.setState('working');
+  }
+
   stopEverything(): void {
     this.assistant.stop();
     this.jobRunning = false;
     this.approvedNetwork = null;
+    this.assistantActionUntil = 0;
     for (const [id, waiter] of this.overlayWaiters) {
       waiter('deny');
       this.overlayWaiters.delete(id);
@@ -268,11 +290,17 @@ export class BrowserController {
       this.downloads.unshift(record);
       this.downloadMap.set(id, item);
       const needsAsk = isExecutableName(filename) || this.jobRunning;
-      if (needsAsk) {
-        item.pause();
+      const safeName = filename.replace(/[/\\]/g, '_') || 'download';
+      const downloadUrl = item.getURL();
+      if (this.approvedDownloads.has(downloadUrl)) {
+        this.approvedDownloads.delete(downloadUrl);
+        item.setSavePath(join(app.getPath('downloads'), safeName));
+      } else if (needsAsk) {
+        event.preventDefault();
+        record.state = 'cancelled';
         const decision = decideApproval({
           kind: 'download',
-          url: item.getURL(),
+          url: downloadUrl,
           pageTitle: '',
           downloadName: filename,
           uncertain: !filename,
@@ -284,25 +312,24 @@ export class BrowserController {
             kind: 'approval',
             title: 'Approval needed',
             body: 'This download needs your approval.',
-            detail: `${filename}\n${item.getURL()}`,
+            detail: `${filename}\n${downloadUrl}`,
             confirmLabel: 'Download once',
             cancelLabel: 'Cancel',
-            approval: { id: approvalId, site: item.getURL(), action: 'Download a file', data: filename, reason: 'Download' },
+            approval: { id: approvalId, site: downloadUrl, action: 'Download a file', data: filename, reason: 'Download' },
           });
           this.overlayWaiters.set(approvalId, (value) => {
             if (value === 'allow') {
-              if (isTestMode()) item.setSavePath(join(app.getPath('downloads'), filename));
-              item.resume();
-            } else {
-              item.cancel();
+              record.state = 'progressing';
+              this.approvedDownloads.add(downloadUrl);
+              ses.downloadURL(downloadUrl);
             }
+            this.resumeAfterApproval();
+            this.publish();
           });
-        } else {
-          item.resume();
         }
       }
       if (isTestMode() && !needsAsk) {
-        item.setSavePath(join(app.getPath('downloads'), filename));
+        item.setSavePath(join(app.getPath('downloads'), safeName));
       }
       item.on('updated', () => {
         record.received = item.getReceivedBytes();
@@ -325,13 +352,21 @@ export class BrowserController {
           finish(false);
           return;
         }
-        if (!this.jobRunning) {
+        if (!this.jobRunning && Date.now() > this.assistantActionUntil) {
           finish(true);
           return;
         }
         const watched = ['mainFrame', 'subFrame', 'xhr', 'fetch', 'ping', 'cspReport', 'other'];
         if (method !== 'GET' && method !== 'HEAD' && watched.includes(details.resourceType)) {
-          if (this.consumeApprovedNetwork(details.url)) {
+          if (isTelemetryRequest(details.url, details.resourceType)) {
+            finish(true);
+            return;
+          }
+          if (this.consumeApprovedNetwork(details.url, method)) {
+            finish(true);
+            return;
+          }
+          if (Date.now() > this.assistantActionUntil) {
             finish(true);
             return;
           }
@@ -340,7 +375,7 @@ export class BrowserController {
           void this.showOverlay({
             kind: 'approval',
             title: 'Approval needed',
-            body: 'A page is trying to send data while the assistant is working.',
+            body: 'A page is trying to send data after an assistant action.',
             detail: `${method} ${details.url}`,
             confirmLabel: 'Allow once',
             cancelLabel: 'Block',
@@ -349,10 +384,13 @@ export class BrowserController {
               site: details.url,
               action: `${method} request`,
               data: details.url,
-              reason: 'A form or page tried to send data during the job.',
+              reason: 'A form or page tried to send data after an assistant action that was not approved for that request.',
             },
           });
-          this.overlayWaiters.set(id, (value) => finish(value === 'allow'));
+          this.overlayWaiters.set(id, (value) => {
+            finish(value === 'allow');
+            this.resumeAfterApproval();
+          });
           return;
         }
         finish(true);
@@ -541,14 +579,17 @@ export class BrowserController {
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       const ctrl = input.control || input.meta;
-      if (input.key === 'Escape' && this.jobRunning) {
+      if (input.key === 'Escape' && (this.jobRunning || this.micActive || this.voiceBusy)) {
         event.preventDefault();
         this.stopEverything();
+        void import('./voice').then(({ voiceEngine }) => {
+          voiceEngine.cancel();
+        });
         return;
       }
       if (!ctrl) return;
       const key = input.key.toLowerCase();
-      if (key === 'l' || key === 't' || key === 'w' || key === 'r' || key === 'f' || key === 'h' || key === 'j' || key === '=' || key === '+' || key === '-' || key === '0') {
+      if (key === 'l' || key === 't' || key === 'w' || key === 'r' || key === 'f' || key === 'h' || key === 'j' || key === 'm' || key === 'o' || key === '=' || key === '+' || key === '-' || key === '0') {
         event.preventDefault();
         this.window?.webContents.send('shortcut', { key, shift: input.shift });
       }
@@ -560,17 +601,20 @@ export class BrowserController {
     contents.on('page-favicon-updated', (_e, favicons) => {
       const source = favicons[0];
       if (!source || !(source.startsWith('https:') || source.startsWith('http:'))) return;
-      void session.defaultSession
-        .fetch(source)
-        .then(async (response) => {
-          const mime = response.headers.get('content-type') || 'image/png';
-          const buffer = Buffer.from(await response.arrayBuffer());
-          tab.favicon = `data:${mime};base64,${buffer.toString('base64')}`;
-          this.publish();
-        })
-        .catch(() => {
-          // A missing icon is fine.
-        });
+      void this.resolvesPrivate(source).then((blocked) => {
+        if (blocked) return;
+        return session.defaultSession
+          .fetch(source)
+          .then(async (response) => {
+            const mime = response.headers.get('content-type') || 'image/png';
+            const buffer = Buffer.from(await response.arrayBuffer());
+            tab.favicon = `data:${mime};base64,${buffer.toString('base64')}`;
+            this.publish();
+          })
+          .catch(() => {
+            // A missing icon is fine.
+          });
+      });
     });
     contents.on('did-start-loading', () => {
       tab.loading = true;
@@ -693,7 +737,6 @@ export class BrowserController {
     const contents = this.activeTab()?.view.webContents;
     if (!contents) return { title: '', url: '', text: '', fingerprint: '', elements: [] };
     const { snapshotScript, fingerprintScript } = await import('./page-tools');
-    let start = 0;
     const elements: Record<string, unknown>[] = [];
     const texts: string[] = [];
     const prints: string[] = [];
@@ -701,7 +744,7 @@ export class BrowserController {
     let url = contents.getURL();
     for (const [index, frame] of contents.mainFrame.framesInSubtree.entries()) {
       try {
-        const part = (await frame.executeJavaScript(snapshotScript(start), true)) as {
+        const part = (await frame.executeJavaScript(snapshotScript(index), true)) as {
           title: string;
           url: string;
           text: string;
@@ -713,14 +756,12 @@ export class BrowserController {
           title = part.title;
           url = part.url;
         }
-        start = part.next;
         for (const element of part.elements || []) elements.push({ ...element, frame: index });
         texts.push(part.text || '');
         prints.push(part.fingerprint || '');
       } catch {
-        start += 1;
         elements.push({
-          id: `c${start}`,
+          id: `c${Math.min(9999, index * 1000 + 999)}`,
           tag: 'iframe',
           type: '',
           name: '',
@@ -742,6 +783,21 @@ export class BrowserController {
     }
     const fingerprint = prints.join('||') || String(await this.exec(fingerprintScript()));
     return { title, url, text: texts.join('\n'), fingerprint, elements };
+  }
+
+  async pageFingerprint(): Promise<{ url: string; fingerprint: string }> {
+    const contents = this.activeTab()?.view.webContents;
+    if (!contents) return { url: '', fingerprint: '' };
+    const { fingerprintScript } = await import('./page-tools');
+    const prints: string[] = [];
+    for (const frame of contents.mainFrame.framesInSubtree) {
+      try {
+        prints.push(String(await frame.executeJavaScript(fingerprintScript(), true)));
+      } catch {
+        prints.push('unreadable-frame');
+      }
+    }
+    return { url: contents.getURL(), fingerprint: prints.join('||') };
   }
 
   clearHighlight(): void {
