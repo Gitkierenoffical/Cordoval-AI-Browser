@@ -28,6 +28,24 @@ export interface ActionWindow {
   now: number;
 }
 
+export function stripAppCredentialHeaders(
+  headers: Record<string, string>,
+  secret: string | null | undefined,
+): { headers: Record<string, string>; stripped: string[] } {
+  const trimmed = (secret ?? '').trim();
+  if (!trimmed) return { headers: { ...headers }, stripped: [] };
+  const next: Record<string, string> = {};
+  const stripped: string[] = [];
+  for (const [name, value] of Object.entries(headers)) {
+    if (String(value).includes(trimmed)) {
+      stripped.push(name);
+    } else {
+      next[name] = value;
+    }
+  }
+  return { headers: next, stripped };
+}
+
 export function shouldHoldBackgroundRequest(
   method: string,
   resourceType: string,

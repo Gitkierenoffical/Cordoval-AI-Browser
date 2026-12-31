@@ -20,6 +20,7 @@ import {
   formatBackgroundDetail,
   NetworkGuard,
   shouldHoldBackgroundRequest,
+  stripAppCredentialHeaders,
   type BackgroundRequestBatch,
 } from '../shared/logic/network-guard';
 import { lookup } from 'node:dns/promises';
@@ -43,7 +44,7 @@ import {
   setBookmarks,
   updateSettings,
 } from './store';
-import { encryptionAvailable, hasStoredKey, keyStorageMode, loadKey } from './keystore';
+import { encryptionAvailable, getKeyForMainProcess, hasStoredKey, keyStorageMode, loadKey } from './keystore';
 
 const TITLE = 46;
 const TABS = 50;
@@ -444,6 +445,22 @@ export class BrowserController {
         this.publish();
       });
       this.publish();
+    });
+
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      const { headers: cleaned, stripped } = stripAppCredentialHeaders(details.requestHeaders, getKeyForMainProcess());
+      if (stripped.length > 0) {
+        let host = details.url;
+        try {
+          host = new URL(details.url).host;
+        } catch {
+          host = details.url;
+        }
+        console.warn(`Blocked credential header(s) ${stripped.join(', ')} on request to ${host}`);
+        callback({ requestHeaders: cleaned });
+        return;
+      }
+      callback({ requestHeaders: details.requestHeaders });
     });
 
     ses.webRequest.onBeforeRequest((details, callback) => {

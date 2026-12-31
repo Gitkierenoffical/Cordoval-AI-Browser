@@ -4,6 +4,7 @@ import {
   describeResourceType,
   formatBackgroundDetail,
   shouldHoldBackgroundRequest,
+  stripAppCredentialHeaders,
   type BackgroundRequestBatch,
 } from '../../src/shared/logic/network-guard';
 
@@ -105,5 +106,71 @@ describe('background network guard', () => {
     expect(answers).toEqual([false, false]);
     expect(guard.hasPending()).toBe(false);
     expect(guard.resolve('action-5', true)).toBe(false);
+  });
+});
+
+describe('app credential header isolation', () => {
+  const secret = 'sk-or-v1-secret-123456';
+
+  it('leaves normal headers and unrelated Authorization headers intact', () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: 'Basic dXNlcjpwYXNz',
+      'X-Other': 'Bearer other-token',
+    };
+    const result = stripAppCredentialHeaders(headers, secret);
+    expect(result.stripped).toEqual([]);
+    expect(result.headers).toEqual(headers);
+    expect(result.headers).not.toBe(headers);
+  });
+
+  it('strips Authorization regardless of header casing', () => {
+    for (const name of ['authorization', 'Authorization', 'AUTHORIZATION']) {
+      const result = stripAppCredentialHeaders(
+        { [name]: `Bearer ${secret}`, Accept: 'text/html' },
+        secret,
+      );
+      expect(result.stripped).toEqual([name]);
+      expect(result.headers).toEqual({ Accept: 'text/html' });
+      expect(Object.keys(result.headers)).not.toContain(name);
+    }
+  });
+
+  it('strips any other header containing the secret', () => {
+    const result = stripAppCredentialHeaders(
+      { 'X-Custom': `prefix ${secret} suffix`, 'X-Safe': 'plain' },
+      secret,
+    );
+    expect(result.stripped).toEqual(['X-Custom']);
+    expect(result.headers).toEqual({ 'X-Safe': 'plain' });
+  });
+
+  it('does not mutate the input headers object', () => {
+    const headers = { authorization: `Bearer ${secret}`, Accept: 'text/html' };
+    const snapshot = { ...headers };
+    stripAppCredentialHeaders(headers, secret);
+    expect(headers).toEqual(snapshot);
+  });
+
+  it('handles a missing or empty secret safely', () => {
+    const headers = { authorization: `Bearer ${secret}` };
+    for (const value of [null, undefined, '', '   ']) {
+      const result = stripAppCredentialHeaders(headers, value);
+      expect(result.stripped).toEqual([]);
+      expect(result.headers).toEqual(headers);
+      expect(result.headers).not.toBe(headers);
+    }
+  });
+
+  it('trims the secret before matching', () => {
+    const result = stripAppCredentialHeaders({ authorization: `Bearer ${secret}` }, `  ${secret}  `);
+    expect(result.stripped).toEqual(['authorization']);
+    expect(result.headers).toEqual({});
+  });
+
+  it('strips empty/whitespace only when secret is present', () => {
+    const result = stripAppCredentialHeaders({ 'X-Empty': '' }, secret);
+    expect(result.stripped).toEqual([]);
+    expect(result.headers).toEqual({ 'X-Empty': '' });
   });
 });

@@ -13,7 +13,7 @@ export class OpenRouterError extends Error {
   }
 }
 
-function headers(withAuth: boolean): Record<string, string> {
+export function buildOpenRouterHeaders(withAuth: boolean, key: string | null): Record<string, string> {
   const result: Record<string, string> = {
     'Content-Type': 'application/json',
     'HTTP-Referer': 'https://cordoval.co.uk',
@@ -21,11 +21,14 @@ function headers(withAuth: boolean): Record<string, string> {
     'X-OpenRouter-App-Visibility': 'hidden',
   };
   if (withAuth) {
-    const key = getKeyForMainProcess();
     if (!key) throw new OpenRouterError('no-key', 'Add an OpenRouter key in Settings before using the assistant.');
     result.Authorization = `Bearer ${key}`;
   }
   return result;
+}
+
+function headers(withAuth: boolean): Record<string, string> {
+  return buildOpenRouterHeaders(withAuth, withAuth ? getKeyForMainProcess() : null);
 }
 
 export function mapStatus(status: number, body: string, audio = false): OpenRouterError {
@@ -86,6 +89,7 @@ async function request(path: string, init: RequestInit, withAuth: boolean, signa
   try {
     const response = await fetch(`${openRouterBase()}${path}`, {
       ...init,
+      redirect: withAuth ? 'error' : init.redirect,
       headers: { ...headers(withAuth), ...(init.headers as Record<string, string> | undefined) },
       signal,
     });
