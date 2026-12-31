@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
-import { kokoroSpeakerId } from '../shared/logic/speech';
+import { kokoroSpeakerId, prepareKokoroText } from '../shared/logic/speech';
 
 const IDLE_MS = 2 * 60 * 1000;
 
@@ -38,12 +38,34 @@ export function voiceFilesPresent(): boolean {
   return existsSync(helperPath(root)) && existsSync(join(root, 'parakeet', 'encoder.int8.onnx')) && existsSync(join(root, 'kokoro', 'model.onnx'));
 }
 
+let lexiconCache: Set<string> | null = null;
+let lexiconCacheRoot: string | null = null;
+
+function loadLexicon(root: string): Set<string> | null {
+  if (lexiconCache && lexiconCacheRoot === root) return lexiconCache;
+  const words = new Set<string>();
+  for (const name of ['lexicon-gb-en.txt', 'lexicon-us-en.txt']) {
+    const path = join(root, 'kokoro', name);
+    if (!existsSync(path)) continue;
+    const content = readFileSync(path, 'utf8');
+    for (const line of content.split(/\r?\n/)) {
+      const word = line.trim().split(/\s+/, 1)[0];
+      if (word) words.add(word.toLowerCase());
+    }
+  }
+  if (!words.size) return null;
+  lexiconCache = words;
+  lexiconCacheRoot = root;
+  return words;
+}
+
 class VoiceEngine {
   private child: ChildProcessWithoutNullStreams | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private idle: NodeJS.Timeout | null = null;
   private loading = false;
   private loaded = false;
+  private lexicon: Set<string> | null = null;
   onStatus: ((message: string) => void) | null = null;
 
   prepare(): Promise<LocalSpeech> {
@@ -69,8 +91,9 @@ class VoiceEngine {
       if (!loaded) return { ok: false, message: 'The built-in voice could not be started.' };
       const speakerId = kokoroSpeakerId(opts.voice);
       const speed = clampSpeed(opts.speed);
+      const spokenText = this.lexicon ? prepareKokoroText(text, this.lexicon) : text;
       const reply = await this.send(
-        `S ${speakerId} ${speed} ${Buffer.from(text, 'utf8').toString('base64')}`,
+        `S ${speakerId} ${speed} ${Buffer.from(spokenText, 'utf8').toString('base64')}`,
       );
       if (!reply?.ok || !reply.wav) return { ok: false, message: 'The spoken reply could not be made.' };
       return { ok: true, wav: Buffer.from(String(reply.wav), 'base64') };
@@ -96,6 +119,7 @@ class VoiceEngine {
     if (this.child) this.stopChild();
     if (!voiceFilesPresent()) return false;
     const root = voiceRoot();
+    this.lexicon = loadLexicon(root);
     const env = { ...process.env };
     if (process.platform !== 'win32') {
       env.LD_LIBRARY_PATH = [join(root, 'lib'), env.LD_LIBRARY_PATH || ''].filter(Boolean).join(':');

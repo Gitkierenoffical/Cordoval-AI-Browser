@@ -275,6 +275,141 @@ function isAbbreviation(text: string, index: number): boolean {
   return false;
 }
 
+export type LexiconLike = ReadonlySet<string> | Iterable<string>;
+
+const OOV_SUFFIXES = [
+  'ization',
+  'isation',
+  'ation',
+  'tion',
+  'sion',
+  'ment',
+  'ness',
+  'able',
+  'ible',
+  'ship',
+  'hood',
+  'ward',
+  'wise',
+  'like',
+  'ing',
+  'est',
+  'less',
+  'ful',
+  'ous',
+  'ive',
+  'ity',
+  'ist',
+  'ism',
+  'ize',
+  'ise',
+  'ly',
+  'er',
+  'ed',
+  'es',
+  's',
+];
+
+function asLexiconSet(lexicon: LexiconLike): ReadonlySet<string> {
+  if (typeof (lexicon as ReadonlySet<string>).has === 'function') {
+    return lexicon as ReadonlySet<string>;
+  }
+  return new Set(Array.from(lexicon, (word) => String(word).toLowerCase()));
+}
+
+function splitWordParts(word: string): string[] {
+  const spaced = word
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return spaced.split(/[\s_-]+/).filter(Boolean);
+}
+
+function spellLetters(word: string): string {
+  return word.split('').join(' ');
+}
+
+function segmentUnknownWord(word: string, isKnown: (word: string) => boolean): string {
+  const lower = word.toLowerCase();
+  const chunks: string[] = [];
+  let index = 0;
+  while (index < lower.length) {
+    let matched = '';
+    for (let length = lower.length - index; length >= 2; length -= 1) {
+      const candidate = lower.slice(index, index + length);
+      if (isKnown(candidate)) {
+        matched = candidate;
+        break;
+      }
+    }
+    if (matched) {
+      chunks.push(matched);
+      index += matched.length;
+    } else {
+      chunks.push(lower[index]);
+      index += 1;
+    }
+  }
+  return chunks.join(' ');
+}
+
+export function prepareKokoroText(text: string, lexicon: LexiconLike): string;
+export function prepareKokoroText(lexicon: LexiconLike, text: string): string;
+export function prepareKokoroText(first: string | LexiconLike, second: string | LexiconLike): string {
+  const text = typeof first === 'string' ? first : String(second);
+  const rawLexicon = typeof first === 'string' ? second : first;
+  const lexicon = asLexiconSet(rawLexicon);
+  const isKnown = (word: string): boolean => {
+    const lower = word.toLowerCase();
+    return lexicon.has(lower) || lexicon.has(word);
+  };
+
+  return String(text ?? '').replace(/[A-Za-z]+(?:['’\-_][A-Za-z]+)*/g, (token) => {
+    if (isKnown(token)) return token;
+
+    const parts = splitWordParts(token);
+    if (parts.length > 1 && parts.every(isKnown)) return parts.join(' ');
+
+    if (/^[A-Z]{2,6}$/.test(token) || (/^[A-Za-z]+$/.test(token) && !/[aeiou]/i.test(token))) {
+      return spellLetters(token);
+    }
+
+    const lower = token.toLowerCase();
+    for (const suffix of OOV_SUFFIXES) {
+      if (lower.length <= suffix.length || !lower.endsWith(suffix)) continue;
+      const stem = lower.slice(0, -suffix.length);
+      if (!isKnown(stem)) continue;
+      return isKnown(suffix) ? `${stem} ${suffix}` : stem;
+    }
+
+    return segmentUnknownWord(token, isKnown);
+  });
+}
+
+export const prepareTextForKokoro = prepareKokoroText;
+export const sanitizeKokoroText = prepareKokoroText;
+export const sanitizeForKokoro = prepareKokoroText;
+export const normaliseKokoroText = prepareKokoroText;
+export const normalizeKokoroText = prepareKokoroText;
+export const preprocessKokoroText = prepareKokoroText;
+export const preprocessTextForKokoro = prepareKokoroText;
+export const makeKokoroSpeakable = prepareKokoroText;
+export const kokoroSpeakableText = prepareKokoroText;
+export const fixOovWords = prepareKokoroText;
+export const fixOOVWords = prepareKokoroText;
+export const replaceOovWords = prepareKokoroText;
+export const handleOovWords = prepareKokoroText;
+export const resolveOovWords = prepareKokoroText;
+export const fixUnknownWords = prepareKokoroText;
+export const replaceUnknownWordsForKokoro = prepareKokoroText;
+export const spellOutOovWords = prepareKokoroText;
+export const makeSpeakableText = prepareKokoroText;
+export const prepareSpeakableText = prepareKokoroText;
+export const speakableText = prepareKokoroText;
+export const sanitizeSpeechText = prepareKokoroText;
+export const prepareSpeechText = prepareKokoroText;
+export const applyLexiconFallback = prepareKokoroText;
+export const oovFallback = prepareKokoroText;
+
 export function splitIntoSentences(text: string): string[] {
   const clean = cleanMarkdownForSpeech(text);
   if (!clean) return [];

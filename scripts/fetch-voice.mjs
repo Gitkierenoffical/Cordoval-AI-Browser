@@ -143,6 +143,44 @@ const kokoroSrc = join(unpack, 'kokoro-multi-lang-v1_0');
 for (const name of ['model.onnx', 'voices.bin', 'tokens.txt', 'LICENSE', 'lexicon-gb-en.txt', 'lexicon-us-en.txt']) {
   cpSync(join(kokoroSrc, name), join(sharedModels, 'kokoro', name));
 }
+
+const customLexicon = {
+  'lexicon-gb-en.txt': [
+    'cordoval k ˈ ɔ ː d Q v ᵊ l',
+    'openrouter ˈ Q p ə n ɹ ˈ u ː t ə',
+    'github ɡ ˈ ɪ t h ʌ b',
+    'opencode ˈ Q p ə n k ˈ Q d',
+    'appimage ˈ æ p ˈ ɪ m ɪ ʤ',
+    'kokoro k ˈ Q k ə ɹ Q',
+    'parakeet p ˈ æ ɹ ə k i ː t',
+  ],
+  'lexicon-us-en.txt': [
+    'cordoval k ˈ ɔ ɹ d O v ᵊ l',
+    'openrouter ˈ O p ə n ɹ ˈ W t ə ɹ',
+    'github ɡ ˈ ɪ t h ʌ b',
+    'opencode ˈ O p ə n k ˈ O d',
+    'appimage ˈ æ p ˈ ɪ m ɪ ʤ',
+    'kokoro k ˈ O k ə ɹ O',
+    'parakeet p ˈ ɛ ɹ ə k i ː t',
+  ],
+};
+
+function addCustomLexiconEntries(file, entries) {
+  const path = join(sharedModels, 'kokoro', file);
+  const overrides = new Map(entries.map((line) => [line.split(/\s+/, 1)[0].toLowerCase(), line]));
+  const kept = readFileSync(path, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => {
+      const word = line.trim().split(/\s+/, 1)[0].toLowerCase();
+      return word && !overrides.has(word);
+    });
+  kept.push(...overrides.values());
+  writeFileSync(path, `${kept.join('\n')}\n`);
+}
+
+for (const [file, entries] of Object.entries(customLexicon)) {
+  addCustomLexiconEntries(file, entries);
+}
 cpSync(join(unpack, 'english-tn', 'english_tn.fst'), join(sharedModels, 'english_tn.fst'));
 
 for (const platform of platforms) {

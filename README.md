@@ -15,6 +15,10 @@ Connect your own OpenRouter key, say what you want done, and watch each step hap
 
 Download the zip from the pre-release, unpack it, and open `Cordoval AI Browser.exe`. An installer was not produced for this beta. The build is unsigned. Windows SmartScreen may say that it protected your PC. Choose **More info**, then **Run anyway**, only if you trust the file you downloaded. Check the SHA-256 checksum in the release notes before you run it.
 
+## Install on Linux
+
+Download the AppImage or tar.gz for x64. Make the AppImage executable, then run it. If the AppImage does not start, install `libfuse2` from your distribution. Some Linux setups may need you to run the AppImage with `--no-sandbox`. The tar.gz contains the unpacked app and can be run from its folder.
+
 ## First use
 
 1. Open Cordoval AI Browser.

@@ -23,4 +23,13 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   artifactName: Cordoval-AI-Browser-Setup-${version}.exe
+linux:
+  icon: assets/icons/icon.png
+  category: Network
+  executableName: cordoval-ai-browser
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: tar.gz
+      arch: [x64]
 artifactName: Cordoval-AI-Browser-${version}-${os}-${arch}.${ext}
