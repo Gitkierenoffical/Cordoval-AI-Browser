@@ -6,4 +6,11 @@ describe('free model limit wording', () => {
     const source = readFileSync(new URL('../../src/main/openrouter.ts', import.meta.url), 'utf8');
     expect(source).toContain('This free model has reached its daily limit');
   });
+
+  it('explains missing audio credit and upstream free-model limits', () => {
+    const source = readFileSync(new URL('../../src/main/openrouter.ts', import.meta.url), 'utf8');
+    expect(source).toContain('at least $0.50 of credit');
+    expect(source).toContain('upstream_provider_shared_pool');
+    expect(source).toContain('not your daily free limit');
+  });
 });

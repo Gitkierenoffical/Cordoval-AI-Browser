@@ -16,13 +16,14 @@ test('typed task reads a local page from start to finish', async () => {
 });
 
 test('voice path records from the talk button and starts the job', async () => {
-  const { app, win, mock, pages } = await launch();
+  const speech = join(process.cwd(), 'tests/fixtures/read-title.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
   await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
   const talk = win.locator('#btn-talk');
   await talk.dispatchEvent('mousedown');
-  await win.waitForTimeout(400);
+  await win.waitForTimeout(2200);
   await talk.dispatchEvent('mouseup');
-  await expect(win.locator('#prompt')).toHaveValue('Read the page title', { timeout: 20000 });
+  await expect(win.locator('#prompt')).toHaveValue(/read the page title/i, { timeout: 30000 });
   await expect(win.locator('#steps')).toContainText('Reading the page', { timeout: 20000 });
   await app.close();
   mock.server.close();

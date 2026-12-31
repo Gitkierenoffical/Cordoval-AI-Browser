@@ -115,7 +115,7 @@ function renderAssistant(): void {
     waiting: 'Waiting for approval',
     error: 'Something went wrong',
   };
-  const label = labels[state.assistantState] || 'Idle';
+  const label = state.voiceBusy ? 'Getting your voice ready' : labels[state.assistantState] || 'Idle';
   setOrb($('orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
   setOrb($('hero-orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
   $('orb-label').textContent = label;
@@ -123,7 +123,7 @@ function renderAssistant(): void {
   ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
   ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
   const working = ['thinking', 'working', 'waiting'].includes(state.assistantState);
-  ($('btn-stop') as HTMLElement).hidden = !working;
+  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy;
   const steps = $('steps');
   steps.innerHTML = '';
   const items = state.currentJob?.steps || [];
@@ -156,7 +156,8 @@ function fillShelf(sectionId: string, listId: string, items: { title: string; ur
   const empty = document.getElementById('shelf-empty');
   if (empty) {
     const any = (state.history || []).length > 0 || (state.bookmarks || []).length > 0;
-    empty.hidden = any;
+    empty.hidden = true;
+    void any;
   }
   for (const item of items) {
     const button = document.createElement('button');
@@ -197,10 +198,11 @@ function renderPanel(): void {
         </section>
         <section class="settings-section">
           <h3>Voice</h3>
-          <label class="field" for="stt-model">Speech to text model
+          <label class="field" for="stt-model">Speech to text
             <select id="stt-model"></select>
           </label>
-          <label class="field" for="tts-model">Spoken reply model
+          <p class="note">Built-in speech stays on this computer. OpenRouter speech is paid and needs credit.</p>
+          <label class="field" for="tts-model">Spoken replies
             <select id="tts-model"></select>
           </label>
           <label class="field" for="tts-voice">Voice
@@ -235,7 +237,9 @@ function renderPanel(): void {
         </section>
         <section class="settings-section">
           <h3>Data and privacy</h3>
-          <p>Backup does not include your OpenRouter key.</p>
+          <p>Backup does not include your OpenRouter key. With built-in voice, recordings stay on this computer. The words, as text, and page content still go to OpenRouter and the chosen AI provider.</p>
+          <button type="button" id="show-notices">Third-party notices</button>
+          <pre id="notices" hidden></pre>
           <div class="row">
             <button type="button" id="save-settings">Save settings</button>
             <button type="button" id="backup">Backup</button>
@@ -252,6 +256,7 @@ function renderPanel(): void {
       const result = await api.invoke('key:save', { key });
       (document.getElementById('key-status') as HTMLElement).textContent = result.message;
       (document.getElementById('key') as HTMLInputElement).value = '';
+      void fillModels();
     });
     document.getElementById('test-key')?.addEventListener('click', async () => {
       const result = await api.invoke('key:test');
@@ -279,6 +284,12 @@ function renderPanel(): void {
     document.getElementById('tts-model')?.addEventListener('change', () => fillVoices());
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
     document.getElementById('model-search')?.addEventListener('input', () => fillModels());
+    document.getElementById('show-notices')?.addEventListener('click', async () => {
+      const box = document.getElementById('notices');
+      if (!box) return;
+      box.hidden = false;
+      box.textContent = String(await api.invoke('voice:notices'));
+    });
   } else if (panelMode === 'history') {
     panel.innerHTML = `<div class="settings-shell"><h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list"></ol></div>`;
     fillPlainList('history-list', state.history);
@@ -335,8 +346,8 @@ async function fillModels(): Promise<void> {
     const tts = await api.invoke('models:tts', { query: '' });
     const latest = await api.invoke('state:get');
     fillSelect('chat-model', chat, latest.settings.chatModel || state.settings.chatModel);
-    fillSelect('stt-model', stt, state.settings.sttModel);
-    fillSelect('tts-model', tts, state.settings.ttsModel);
+    fillSelect('stt-model', [{ id: 'builtin', name: 'Built-in, on this computer' }, ...stt.map((item: any) => ({ ...item, name: `${item.name} (OpenRouter, paid)` }))], latest.settings.sttModel || state.settings.sttModel);
+    fillSelect('tts-model', [{ id: 'builtin', name: 'Built-in British voice, on this computer' }, ...tts.map((item: any) => ({ ...item, name: `${item.name} (OpenRouter, paid)` }))], latest.settings.ttsModel || state.settings.ttsModel);
     ttsChoices = tts;
     fillVoices();
   } catch (error) {
@@ -347,6 +358,10 @@ async function fillModels(): Promise<void> {
 
 function fillVoices(): void {
   const modelId = (document.getElementById('tts-model') as HTMLSelectElement | null)?.value || '';
+  const voiceField = document.getElementById('tts-voice')?.closest('label') as HTMLElement | null;
+  const builtIn = !modelId || modelId === 'builtin';
+  if (voiceField) voiceField.hidden = builtIn;
+  if (builtIn) return;
   const chosen = ttsChoices.find((item: any) => item.id === modelId) || ttsChoices[0];
   fillSelect(
     'tts-voice',
@@ -407,6 +422,7 @@ async function startTalk(): Promise<void> {
     return;
   }
   await api.invoke('mic:set', { active: true });
+  void api.invoke('voice:prepare');
   chunks = [];
   recorder = new MediaRecorder(media);
   recorder.ondataavailable = (event) => {
@@ -452,11 +468,17 @@ async function stopTalk(): Promise<void> {
   await api.invoke('mic:set', { active: false });
   const blob = await done;
   recorder = null;
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  const wav = await blobToWav(blob);
+  if (!wav) {
+    const err = $('assistant-error');
+    err.hidden = false;
+    err.textContent = 'The recording could not be read.';
+    return;
+  }
+  const bytes = new Uint8Array(wav);
   let binary = '';
   for (const value of bytes) binary += String.fromCharCode(value);
-  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'webm' });
+  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
   if (!result.ok) {
     const err = $('assistant-error');
     err.hidden = false;
@@ -466,6 +488,47 @@ async function stopTalk(): Promise<void> {
   ($('prompt') as HTMLTextAreaElement).value = result.text;
   ($('hero-prompt') as HTMLInputElement).value = result.text;
   await sendPrompt(result.text);
+}
+
+async function blobToWav(blob: Blob): Promise<ArrayBuffer | null> {
+  try {
+    const context = new AudioContext();
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    await context.close();
+    const frames = Math.max(1, Math.round(decoded.duration * 16000));
+    const offline = new OfflineAudioContext(1, frames, 16000);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    const rendered = await offline.startRendering();
+    const samples = rendered.getChannelData(0);
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const write = (offset: number, text: string) => {
+      for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    write(8, 'WAVE');
+    write(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 32000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(44 + i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+    }
+    return buffer;
+  } catch {
+    return null;
+  }
 }
 
 async function sendPrompt(text: string): Promise<void> {

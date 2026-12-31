@@ -116,19 +116,82 @@ test('certificate errors are not accepted silently', async () => {
 test('spoken replies call the speech endpoint', async () => {
   const { app, win, mock, pages } = await launch();
   await win.evaluate(async () => {
-    await (window as any).cordoval.invoke('settings:update', { spokenReplies: true });
+    await (window as any).cordoval.invoke('settings:update', { spokenReplies: true, ttsModel: 'builtin' });
   });
   await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
   await win.fill('#prompt', 'Read the page title');
   await win.click('#prompt-form button[type="submit"]');
   await expect(win.locator('#steps')).toContainText('The page title was read', { timeout: 20000 });
   await expect.poll(async () => {
-    const response = await fetch(`http://127.0.0.1:${mock.port}/debug/hits`);
-    const hits = await response.json();
-    return hits.speech;
-  }).toBeGreaterThan(0);
+    const info = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return info.lastSpokenBytes;
+  }, { timeout: 30000 }).toBeGreaterThan(1000);
   const speech = await fetch(`http://127.0.0.1:${mock.port}/debug/hits`).then((response) => response.json());
-  expect(['mp3', 'wav', 'pcm']).toContain(speech.speechFormat);
+  expect(speech.speech).toBe(0);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('an unfunded key switches away from a paid starting model', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.evaluate(async () => {
+    await (window as any).cordoval.invoke('settings:update', { sttModel: 'builtin', ttsModel: 'builtin' });
+    await (window as any).cordoval.invoke('key:save', { key: 'free-key' });
+  });
+  await win.click('#btn-menu');
+  await win.click('#app-menu [data-panel="settings"]');
+  await expect(win.locator('#chat-model')).toHaveValue('google/gemma-4-31b-it:free', { timeout: 15000 });
+  await expect(win.locator('#stt-model')).toHaveValue('builtin');
+  await expect(win.locator('#tts-model')).toHaveValue('builtin');
+  await expect(win.locator('#stt-model')).toContainText('OpenRouter, paid');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('OpenRouter speech without credit is explained', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/read-title.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  await win.evaluate(async () => {
+    await (window as any).cordoval.invoke('settings:update', { sttModel: 'openai/whisper-1' });
+  });
+  const talk = win.locator('#btn-talk');
+  await talk.dispatchEvent('mousedown');
+  await win.waitForTimeout(2200);
+  await talk.dispatchEvent('mouseup');
+  await expect(win.locator('#assistant-error')).toContainText('at least $0.50', { timeout: 20000 });
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('an upstream free-model limit is retried and told apart from the daily limit', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.evaluate(async () => {
+    await (window as any).cordoval.invoke('settings:update', { chatModel: 'example/busy:free' });
+  });
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The page title was read', { timeout: 20000 });
+  const hits = await fetch(`http://127.0.0.1:${mock.port}/debug/hits`).then((response) => response.json());
+  expect(hits.upstream).toBeGreaterThanOrEqual(3);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a tool call with empty content does not show reasoning', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.evaluate(async () => {
+    await (window as any).cordoval.invoke('settings:update', { chatModel: 'nvidia/nemotron-3-ultra-550b-a55b:free' });
+  });
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The page title was read', { timeout: 20000 });
+  await expect(win.locator('#steps')).not.toContainText('RAW_REASONING_SHOULD_NOT_APPEAR');
   await app.close();
   mock.server.close();
   pages.server.close();

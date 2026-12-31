@@ -66,12 +66,14 @@ export async function waitForOverlay(app: Awaited<ReturnType<typeof electron.lau
   throw new Error(title ? `The ${title} prompt did not open.` : 'The approval prompt did not open.');
 }
 
-export async function launch(extra: Record<string, string> = {}, accept = true) {
+export async function launch(extra: Record<string, string> = {}, accept = true, fakeAudio = '') {
   const mock = await startMock(0);
   const pages = await serveFixtures();
   const userData = mkdtempSync(join(tmpdir(), 'cordoval-'));
+  const args = ['.', '--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+  if (fakeAudio) args.push(`--use-file-for-fake-audio-capture=${fakeAudio}`);
   const app = await electron.launch({
-    args: ['.', '--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+    args,
     env: {
       ...process.env,
       CORDOVAL_TEST: '1',

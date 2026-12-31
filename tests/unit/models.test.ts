@@ -34,12 +34,23 @@ describe('model filter', () => {
     expect(isFreeModel({ id: 'google/gemma-4-31b-it:free', name: 'Gemma', pricing: { prompt: '0', completion: '0' } })).toBe(true);
     expect(isFreeModel({ id: 'openai/gpt-4o-mini', name: 'GPT', pricing: { prompt: '0.1', completion: '0.2' } })).toBe(false);
     const chosen = chooseDefaultModel([
-      { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'Dated', created: 99 },
-      { id: 'anthropic/claude-sonnet-5.6:batch', name: 'Batch', created: 98 },
-      { id: 'meta/llama-4', name: 'Llama', created: 97 },
-      { id: 'anthropic/claude-sonnet-5.6', name: 'Claude Sonnet 5.6', created: 50 },
-      { id: 'other/newer', name: 'Newer', created: 80 },
+      { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'Dated', created: 99, supported_parameters: ['tools'] },
+      { id: 'anthropic/claude-sonnet-5.6:batch', name: 'Batch', created: 98, supported_parameters: ['tools'] },
+      { id: 'meta/llama-4', name: 'Llama', created: 97, supported_parameters: ['tools'] },
+      { id: 'anthropic/claude-sonnet-5.6', name: 'Claude Sonnet 5.6', created: 50, supported_parameters: ['tools'] },
+      { id: 'other/newer', name: 'Newer', created: 80, supported_parameters: ['tools'] },
     ]);
     expect(chosen).toBe('anthropic/claude-sonnet-5.6');
+  });
+
+  it('chooses a free tool model when the account has no credit', () => {
+    const chosen = chooseDefaultModel(
+      [
+        { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', supported_parameters: ['tools'], created: 99 },
+        { id: 'google/gemma-4-31b-it:free', name: 'Gemma free', supported_parameters: ['tools'], created: 10 },
+      ],
+      true,
+    );
+    expect(chosen).toBe('google/gemma-4-31b-it:free');
   });
 });

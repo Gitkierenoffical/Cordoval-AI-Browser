@@ -47,7 +47,10 @@ html[data-theme="dark"] {
   --shadow: 0 22px 50px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(10, 92, 255, 0.45) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: rgba(10, 92, 255, 0.42); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-track { background: transparent; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   font-family: Outfit, "Segoe UI", sans-serif;
@@ -205,7 +208,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   align-items: center;
   padding: 0 14px;
 }
-.nav, .tools { display: flex; gap: 6px; }
+.nav, .tools { display: flex; gap: 6px; align-items: center; }
 .address {
   flex: 1;
   display: flex;
@@ -247,9 +250,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .zoom-label {
   min-width: 42px;
+  height: 32px;
+  display: grid;
+  place-items: center;
   text-align: center;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
 }
 .app-menu {
   position: absolute;
@@ -293,12 +300,12 @@ html[data-theme="dark"] .page-hole { background: rgba(7, 20, 51, 0.22); }
 .newtab {
   height: 100%;
   overflow: auto;
-  padding: 28px 32px 24px;
+  padding: 16px 24px 14px;
 }
 .hero { display: grid; justify-items: center; text-align: center; }
 .eyebrow { letter-spacing: 0.08em; text-transform: uppercase; color: var(--blue); font-weight: 600; margin: 8px 0 0; }
 html[data-theme="dark"] .eyebrow { color: #9db7ff; }
-.newtab h1 { font-size: 40px; margin: 6px 0; }
+.newtab h1 { font-size: 34px; margin: 4px 0; }
 .lede { max-width: 42rem; color: var(--muted); font-size: 17px; margin: 0; }
 .hero-ask {
   margin-top: 18px;
@@ -327,11 +334,11 @@ html[data-theme="dark"] .eyebrow { color: #9db7ff; }
 }
 .talk { background: rgba(7, 20, 51, 0.78); }
 
-.jobs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 26px; }
+.jobs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 .jobs button {
   text-align: left;
-  padding: 20px;
-  min-height: 196px;
+  padding: 14px;
+  min-height: 0;
   border-radius: 22px;
   border: 1px solid var(--edge);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.62), rgba(244, 240, 255, 0.28));
@@ -359,6 +366,8 @@ html[data-theme="dark"] .jobs button[data-job="research"] .job-icon { color: #9d
 .job-icon svg { width: 20px; height: 20px; }
 .jobs strong { display: block; margin-bottom: 6px; font-size: 18px; }
 .jobs span { display: block; color: var(--muted); }
+.jobs .job-icon { display: grid; place-items: center; }
+.job-icon svg { display: block; margin: 0; }
 .jobs em { display: block; margin-top: 10px; font-style: normal; color: var(--text); font-size: 14px; }
 
 .shelf-empty {
@@ -401,7 +410,7 @@ html[data-theme="dark"] .jobs button[data-job="research"] .job-icon { color: #9d
 .job-meter { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; font-size: 13px; }
 .stop { background: var(--danger); color: white; border: 0; border-radius: 999px; padding: 6px 10px; }
 .orb-wrap { text-align: center; padding: 8px 0 4px; }
-.orb-stage { width: 220px; height: 220px; display: grid; place-items: center; }
+.orb-stage { width: 148px; height: 148px; display: grid; place-items: center; }
 .orb-stage.small { width: 148px; height: 148px; margin: 0 auto; }
 .orb {
   --level: 0;
@@ -575,6 +584,7 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
 }
 .settings-section h3 { margin: 0 0 10px; font-size: 16px; }
 .field { display: grid; gap: 6px; margin: 0 0 10px; }
+.field[hidden] { display: none; }
 .field input, .field select, .settings-section input, .settings-section select {
   width: 100%;
   max-width: 520px;

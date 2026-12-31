@@ -28,6 +28,27 @@ const chatModels = {
       pricing: { prompt: '0', completion: '0' },
     },
     {
+      id: 'google/gemma-4-31b-it:free',
+      name: 'Gemma free',
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text'] },
+      pricing: { prompt: '0', completion: '0' },
+    },
+    {
+      id: 'example/busy:free',
+      name: 'Busy free',
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text'] },
+      pricing: { prompt: '0', completion: '0' },
+    },
+    {
+      id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      name: 'Nemotron free',
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text'] },
+      pricing: { prompt: '0', completion: '0' },
+    },
+    {
       id: 'anthropic/claude-sonnet-5.6',
       name: 'Claude Sonnet 5.6',
       created: 90,
@@ -79,8 +100,8 @@ function startMock(port = 0) {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/api/v1/key') {
       const auth = req.headers.authorization || '';
-      if (!auth.includes('test-key')) return json(res, 401, { error: 'bad key' });
-      return json(res, 200, { data: { label: 'test' } });
+      if (!auth.includes('test-key') && !auth.includes('free-key')) return json(res, 401, { error: 'bad key' });
+      return json(res, 200, { data: { label: 'test', is_free_tier: auth.includes('free-key') } });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/models') return json(res, 200, chatModels);
     if (req.method === 'GET' && url.pathname === '/api/v1/audio/transcriptions/models') {
@@ -103,6 +124,10 @@ function startMock(port = 0) {
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/audio/transcriptions') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (body.model === 'openai/whisper-1') {
+        return json(res, 402, { error: { message: 'This request requires at least $0.50 of balance for audio' } });
+      }
       return json(res, 200, { text: 'Read the page title', usage: { cost: 0.0001 } });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/audio/speech') {
@@ -125,8 +150,21 @@ function startMock(port = 0) {
       if (String(body.model || '').toLowerCase().includes('llama')) {
         return json(res, 400, { error: { message: 'mock should not receive a Llama model' } });
       }
-      if (String(body.model || '').endsWith(':free')) {
+      if (body.model === 'example/helper:free') {
         return json(res, 429, { error: { message: 'Daily free model limit reached' } });
+      }
+      if (body.model === 'example/busy:free') {
+        hits.upstream = (hits.upstream || 0) + 1;
+        if (hits.upstream < 3) {
+          res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '1' });
+          res.end(JSON.stringify({
+            error: {
+              message: 'Provider returned error: temporarily rate-limited upstream',
+              metadata: { limit_source: 'upstream_provider_shared_pool' },
+            },
+          }));
+          return;
+        }
       }
       const messages = body.messages || [];
       const prompt = lastUser(messages);
@@ -201,6 +239,19 @@ function startMock(port = 0) {
         return reply({ choices: [{ message: { role: 'assistant', content: 'The hop finished.', tool_calls: [] } }] });
       }
 
+      if (body.model === 'nvidia/nemotron-3-ultra-550b-a55b:free' && tools.length === 0) {
+        return reply({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              reasoning: 'RAW_REASONING_SHOULD_NOT_APPEAR',
+              reasoning_details: [{ text: 'RAW_REASONING_SHOULD_NOT_APPEAR' }],
+              tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_page', arguments: '{}' } }],
+            },
+          }],
+        });
+      }
       if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
       return reply({ choices: [{ message: { role: 'assistant', content: 'The page title was read.', tool_calls: [] } }] });
     }
