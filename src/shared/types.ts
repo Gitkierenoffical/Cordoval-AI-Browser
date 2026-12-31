@@ -175,4 +175,4 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 export const APP_NAME = 'Cordoval AI Browser';
-export const APP_VERSION = '1.0.0-beta.1';
+export const APP_VERSION = '1.0.0-beta.2';
