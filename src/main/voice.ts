@@ -92,9 +92,13 @@ class VoiceEngine {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    this.child.stderr.on('data', () => undefined);
-    this.child.on('exit', () => {
-      this.child = null;
+    const child = this.child;
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('error', () => undefined);
+    child.stderr.on('error', () => undefined);
+    child.stderr.on('data', () => undefined);
+    child.on('exit', () => {
+      if (this.child === child) this.child = null;
     });
     const reply = await this.send('LOAD');
     this.loading = false;
@@ -106,24 +110,32 @@ class VoiceEngine {
 
   private send(line: string): Promise<any> {
     const child = this.child;
-    if (!child) return Promise.resolve(null);
+    if (!child || child.killed || !child.stdin.writable) return Promise.resolve(null);
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (value: any) => {
+        if (settled) return;
+        settled = true;
+        child.stdout.off('data', onData);
+        resolve(value);
+      };
       const onData = (chunk: Buffer) => {
         buffer += chunk.toString('utf8');
         const newline = buffer.indexOf('\n');
         if (newline < 0) return;
         const text = buffer.slice(0, newline).trim();
-        child.stdout.off('data', onData);
         try {
-          resolve(JSON.parse(text));
+          done(JSON.parse(text));
         } catch {
-          resolve(null);
+          done(null);
         }
       };
       let buffer = '';
       child.stdout.on('data', onData);
-      child.once('exit', () => resolve(null));
-      child.stdin.write(`${line}\n`);
+      child.once('exit', () => done(null));
+      child.stdin.write(`${line}\n`, (error) => {
+        if (error) done(null);
+      });
     });
   }
 
@@ -136,8 +148,16 @@ class VoiceEngine {
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
     if (!this.child) return;
-    this.child.kill();
+    const child = this.child;
     this.child = null;
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('error', () => undefined);
+    try {
+      child.stdin.end();
+    } catch {
+      // The helper may already have closed its input.
+    }
+    child.kill();
     this.loading = false;
     this.loaded = false;
   }

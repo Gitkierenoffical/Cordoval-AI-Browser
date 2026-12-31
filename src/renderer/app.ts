@@ -20,6 +20,7 @@ let panelMode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs' | nul
 let settingsBuilt = false;
 let playing: HTMLAudioElement | null = null;
 let ttsChoices: any[] = [];
+let talkToken = 0;
 
 function applyTheme(appearance: string): void {
   const dark =
@@ -122,8 +123,8 @@ function renderAssistant(): void {
   ($('mic-flag') as HTMLElement).hidden = !state.micActive;
   ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
   ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
-  const working = ['thinking', 'working', 'waiting'].includes(state.assistantState);
-  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy;
+  const working = ['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState);
+  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy && !state.micActive;
   const steps = $('steps');
   steps.innerHTML = '';
   const items = state.currentJob?.steps || [];
@@ -411,7 +412,31 @@ function setLevel(level: number): void {
   }
 }
 
+function discardRecording(): void {
+  talkToken += 1;
+  if (recorder && recorder.state !== 'inactive') {
+    try {
+      recorder.stop();
+    } catch {
+      // The recorder may already have stopped.
+    }
+  }
+  recorder = null;
+  chunks = [];
+  media?.getTracks().forEach((track) => track.stop());
+  media = null;
+  cancelAnimationFrame(levelTimer);
+  setLevel(0);
+  if (audioContext) {
+    void audioContext.close();
+    audioContext = null;
+  }
+  analyser = null;
+  void api.invoke('mic:set', { active: false });
+}
+
 async function startTalk(): Promise<void> {
+  const token = talkToken;
   try {
     media = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
@@ -419,6 +444,11 @@ async function startTalk(): Promise<void> {
     err.hidden = false;
     const name = (error as { name?: string }).name;
     err.textContent = name === 'NotFoundError' ? 'No microphone was found.' : 'Microphone access was denied.';
+    return;
+  }
+  if (token !== talkToken) {
+    media.getTracks().forEach((track) => track.stop());
+    media = null;
     return;
   }
   await api.invoke('mic:set', { active: true });
@@ -452,10 +482,12 @@ async function startTalk(): Promise<void> {
 
 async function stopTalk(): Promise<void> {
   if (!recorder) return;
+  const token = talkToken;
+  const active = recorder;
   const done = new Promise<Blob>((resolve) => {
-    recorder!.onstop = () => resolve(new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' }));
+    active.onstop = () => resolve(new Blob(chunks, { type: active.mimeType || 'audio/webm' }));
   });
-  recorder.stop();
+  active.stop();
   media?.getTracks().forEach((track) => track.stop());
   media = null;
   cancelAnimationFrame(levelTimer);
@@ -468,7 +500,9 @@ async function stopTalk(): Promise<void> {
   await api.invoke('mic:set', { active: false });
   const blob = await done;
   recorder = null;
+  if (token !== talkToken) return;
   const wav = await blobToWav(blob);
+  if (token !== talkToken) return;
   if (!wav) {
     const err = $('assistant-error');
     err.hidden = false;
@@ -479,6 +513,7 @@ async function stopTalk(): Promise<void> {
   let binary = '';
   for (const value of bytes) binary += String.fromCharCode(value);
   const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
+  if (token !== talkToken) return;
   if (!result.ok) {
     const err = $('assistant-error');
     err.hidden = false;
@@ -591,6 +626,7 @@ function bind(): void {
   $('btn-menu').addEventListener('click', () => {
     const menu = $('app-menu') as HTMLElement;
     menu.hidden = !menu.hidden;
+    void api.invoke('ui:panel', { open: !menu.hidden });
   });
   document.querySelectorAll('#app-menu [data-panel]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -611,7 +647,10 @@ function bind(): void {
     ($('prompt') as HTMLTextAreaElement).value = text;
     void sendPrompt(text);
   });
-  $('btn-stop').addEventListener('click', () => api.invoke('job:stop'));
+  $('btn-stop').addEventListener('click', () => {
+    discardRecording();
+    void api.invoke('job:stop');
+  });
   $('btn-accept').addEventListener('click', () => api.invoke('first-use:accept'));
   bindTalk($('btn-talk'));
   bindTalk($('hero-talk'));
@@ -664,7 +703,8 @@ function bind(): void {
       event.preventDefault();
       void api.invoke('zoom:set', { zoom: 1 });
     }
-    if (event.key === 'Escape' && state && ['thinking', 'working', 'waiting'].includes(state.assistantState)) {
+    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || recorder)) {
+      discardRecording();
       void api.invoke('job:stop');
     }
     if (ctrl && event.shiftKey && event.key.toLowerCase() === 'm') {
@@ -693,6 +733,11 @@ function bind(): void {
     if (payload.key === 'f') setFindOpen(true);
     if (payload.key === 'h') openPanel('history');
     if (payload.key === 'j') openPanel('downloads');
+    if (payload.key === 'm' && payload.shift) {
+      if (recorder) void stopTalk();
+      else void startTalk();
+    }
+    if (payload.key === 'o' && payload.shift) openPanel('bookmarks');
     if (payload.key === '=' || payload.key === '+') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 });
     if (payload.key === '-') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 });
     if (payload.key === '0') void api.invoke('zoom:set', { zoom: 1 });
@@ -708,7 +753,7 @@ api.onAudio((payload) => {
 api.onAudioStop(() => {
   playing?.pause();
   playing = null;
-  if (recorder) void stopTalk();
+  if (recorder || media) discardRecording();
 });
 bind();
 void api.invoke('state:get').then(render);

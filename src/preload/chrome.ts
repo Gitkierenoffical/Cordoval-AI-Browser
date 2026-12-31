@@ -38,6 +38,7 @@ const CHANNELS = new Set([
   'ui:find',
   'first-use:accept',
   'test:inspect',
+  'test:page-escape',
 ]);
 
 contextBridge.exposeInMainWorld('cordoval', {

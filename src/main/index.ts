@@ -172,8 +172,10 @@ function registerIpc(): void {
     browser.voiceBusy = true;
     browser.publish();
     const result = await voiceEngine.prepare();
+    const stopped = !browser.voiceBusy;
     browser.voiceBusy = false;
     browser.publish();
+    if (stopped) return { ok: false, message: 'Stopped.' };
     return result;
   }, true);
 
@@ -217,7 +219,12 @@ function registerIpc(): void {
         if (!result.text) return { ok: false, message: 'Nothing was heard. Try again and speak clearly.' };
         return { ok: true, text: result.text };
       }
+      browser.voiceBusy = true;
+      browser.publish();
       const result = await transcribe(settings.sttModel, data, format, browser.transcribeAbort.signal);
+      browser.voiceBusy = false;
+      browser.publish();
+      if (!browser.transcribeAbort || browser.transcribeAbort.signal.aborted) return { ok: false, message: 'Stopped.' };
       browser.assistant.addExternalCost(result.cost);
       return { ok: true, text: result.text, cost: result.cost };
     } catch (error) {
@@ -285,6 +292,18 @@ function registerIpc(): void {
     updateSettings({ firstUseAccepted: true });
     browser.layout();
     browser.publish();
+    return true;
+  }, true);
+
+  handle('test:page-escape', () => {
+    if (!isTestMode()) return false;
+    const contents = browser.activeTab()?.view.webContents;
+    if (!contents) return false;
+    setImmediate(() => {
+      contents.focus();
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    });
     return true;
   }, true);
 
