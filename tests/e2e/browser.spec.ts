@@ -53,12 +53,63 @@ test('approval given lets a submit continue', async () => {
   await win.fill('#prompt', 'submit the form');
   await win.click('#prompt-form button[type="submit"]');
   const overlay = await waitForOverlay(app, 'Approval needed');
+  await expect(overlay.locator('#overlay-detail')).toContainText('Submit form to 127.0.0.1');
   await expect(overlay.locator('#overlay-detail')).toContainText('name:');
+  await expect(overlay.locator('#overlay-detail')).not.toContainText('Continue with a sensitive action');
+  await expect(overlay.locator('#overlay-detail')).not.toContainText('Data:');
   expect(await overlay.evaluate(() => document.activeElement?.id)).toBe('overlay-cancel');
   await overlay.click('#overlay-confirm');
   await expect(win.locator('#steps')).toContainText('Clicked', { timeout: 20000 });
   await expect.poll(() => pages.hits.submitted).toBeGreaterThan(0);
   await expect(win.locator('#address')).toHaveValue(new RegExp(`127\\.0\\.0\\.1:${pages.port}/submitted\\.html`));
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('filling a form asks only at submit', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/form.html`);
+  await win.fill('#prompt', 'fill the form');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await expect(win.locator('#steps')).toContainText('Typing into');
+  await expect(overlay.locator('#overlay-detail')).toContainText('Submit form to');
+  await overlay.click('#overlay-cancel');
+  expect(pages.hits.submitted).toBe(0);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a second try after No stops the job', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/form.html`);
+  await win.fill('#prompt', 'retry submit');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await overlay.click('#overlay-cancel');
+  await expect(win.locator('#steps')).toContainText('You refused this, job stopped', { timeout: 20000 });
+  expect(pages.hits.submitted).toBe(0);
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return state.overlayOpen;
+  }).toBe(false);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('assistant replies render safe Markdown', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.fill('#prompt', 'markdown reply');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('summary', { timeout: 20000 });
+  await expect(win.locator('#steps strong')).toHaveText('summary');
+  await expect(win.locator('#steps li li')).toHaveCount(2);
+  await expect(win.locator('#steps')).not.toContainText('**summary**');
+  expect(await win.locator('#steps script').count()).toBe(0);
+  await expect(win.locator('#steps')).toContainText('<script>alert(1)</script>');
   await app.close();
   mock.server.close();
   pages.server.close();

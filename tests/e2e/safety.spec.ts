@@ -319,6 +319,21 @@ test('a field labelled through aria-labelledby is never typed into', async () =>
   pages.server.close();
 });
 
+test('a background page post does not ask during a read-only job', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/weather.html`);
+  await win.fill('#prompt', 'weather job');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The weather was read', { timeout: 30000 });
+  expect(app.windows().some((page) => page.url().includes('overlay.html'))).toBe(false);
+  const tab = pageWindow(app, 'weather.html');
+  if (!tab) throw new Error('Weather page did not open.');
+  await expect(tab.locator('#page-label')).toHaveText('Page 2');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
 test('a busy research page finishes with no prompts and Buy still asks', async () => {
   const { app, win, mock, pages } = await launch();
   await openPage(win, `http://127.0.0.1:${pages.port}/busy.html`);

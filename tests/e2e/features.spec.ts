@@ -36,6 +36,8 @@ test('find in page and zoom', async () => {
     const inspect = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
     return inspect.findMatches || 0;
   }).toBeGreaterThan(0);
+  await expect(win.locator('#find-count')).toHaveText(/\d+ of \d+/);
+  await expect(win.locator('#find-prev')).toBeVisible();
   await win.evaluate(async () => (window as any).cordoval.invoke('zoom:set', { zoom: 1.4 }));
   const inspect = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
   expect(inspect.zoom).toBeCloseTo(1.4);

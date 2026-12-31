@@ -28,6 +28,24 @@ describe('approval rules', () => {
     });
     expect(decision.needsApproval).toBe(true);
     expect(decision.dataSummary).toContain('name: Ada');
+    expect(decision.actionLabel).toBe('Submit form to example.com');
+  });
+
+  it('does not ask while typing or clicking a field on a post form', () => {
+    const field = { ...base, tag: 'input', type: 'text', name: 'name', inForm: true, formAction: 'https://example.com/send', formMethod: 'post', text: 'Name' };
+    expect(decideApproval({
+      kind: 'type',
+      url: 'https://example.com/form',
+      pageTitle: 'Form',
+      element: field,
+      typedText: 'Ada',
+    }).needsApproval).toBe(false);
+    expect(decideApproval({
+      kind: 'click',
+      url: 'https://example.com/form',
+      pageTitle: 'Form',
+      element: field,
+    }).needsApproval).toBe(false);
   });
 
   it('asks before Enter in a form', () => {

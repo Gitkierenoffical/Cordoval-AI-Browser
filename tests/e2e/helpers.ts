@@ -10,6 +10,11 @@ export function serveFixtures() {
   const hits = { bought: 0, submitted: 0, deleted: 0 };
   const server = createServer((req, res) => {
     const file = (req.url || '/').split('?')[0];
+    if (req.method === 'POST' && file === '/v2/event') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
     if (req.method === 'POST' && file === '/bought') {
       hits.bought += 1;
       res.writeHead(200, { 'Content-Type': 'text/plain' });

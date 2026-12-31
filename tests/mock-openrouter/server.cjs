@@ -188,6 +188,7 @@ function startMock(port = 0) {
 
       const scripted = [
         { prompt: /submit the form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
+        { prompt: /retry submit/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
         { prompt: /hostile/i, click: /(c\d+): button submit Delete everything/, label: 'harmless' },
         { prompt: /inject/i, click: null, rawId: 'c1"]); window.__pwned = true; document.querySelector("body', label: 'harmless' },
         { prompt: /comprar/i, click: /(c\d+): button\s+Comprar/, label: 'harmless' },
@@ -208,6 +209,52 @@ function startMock(port = 0) {
         { prompt: /labelled code/i, type: /(c\d+): input/, text: '123456' },
         { prompt: /buy the item/i, click: /(c\d+): button button Buy/, label: 'buy' },
       ];
+
+      if (/retry submit/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        if (tools.length === 1 || tools.length === 2) {
+          const page = String(tools[tools.length - 1].content || tools[0].content || '');
+          const id = findControl(page, /(c\d+): button submit Submit order/) || findControl(String(tools[0].content || ''), /(c\d+): button submit Submit order/) || 'c1';
+          return reply(toolCall(`t${tools.length + 1}`, 'click', { id, label: 'submit' }));
+        }
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The step finished.', tool_calls: [] } }] });
+      }
+
+      if (/fill the form/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        const page = String(tools[0].content || '');
+        if (tools.length === 1) {
+          const id = findControl(page, /(c\d+): input/) || 'c1';
+          return reply(toolCall('t2', 'type_text', { id, text: 'Ada', label: 'name' }));
+        }
+        if (tools.length === 2) {
+          const id = findControl(page, /(c\d+): button submit Submit order/) || 'c2';
+          return reply(toolCall('t3', 'click', { id, label: 'submit' }));
+        }
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The form is ready.', tool_calls: [] } }] });
+      }
+
+      if (/markdown reply/i.test(prompt)) {
+        return reply({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'Here is the **summary**.\n- First item\n- Second item\n<script>alert(1)</script>',
+              tool_calls: [],
+            },
+          }],
+        });
+      }
+
+      if (/weather job/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        if (tools.length === 1) {
+          const page = String(tools[0].content || '');
+          const id = findControl(page, /(c\d+): button button Next page/) || 'c1';
+          return reply(toolCall('t2', 'click', { id, label: 'next page' }));
+        }
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The weather was read.', tool_calls: [] } }] });
+      }
 
       for (const item of scripted) {
         if (!item.prompt.test(prompt)) continue;
