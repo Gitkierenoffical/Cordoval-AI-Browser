@@ -208,6 +208,7 @@ function startMock(port = 0) {
         { prompt: /second post/i, click: /(c\d+): button button Send note/, label: 'send' },
         { prompt: /labelled code/i, type: /(c\d+): input/, text: '123456' },
         { prompt: /buy the item/i, click: /(c\d+): button button Buy/, label: 'buy' },
+        { prompt: /background harmless/i, click: /(c\d+): button button Next page/, label: 'next page' },
       ];
 
       if (/retry submit/i.test(prompt)) {

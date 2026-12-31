@@ -514,6 +514,43 @@ html[data-theme="dark"] .jobs button[data-job="research"] .job-icon { color: #9d
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.05); }
 }
+.handsfree-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 999px;
+  background: rgba(10, 92, 255, 0.14);
+  border: 1px solid rgba(10, 92, 255, 0.38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  font-weight: 600;
+  font-size: 13px;
+}
+.handsfree-banner[hidden] { display: none; }
+html[data-theme="dark"] .handsfree-banner {
+  background: rgba(10, 92, 255, 0.24);
+  border-color: rgba(157, 183, 255, 0.5);
+  box-shadow: inset 0 1px 0 rgba(244, 240, 255, 0.12);
+}
+.handsfree-off {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  background: rgba(7, 20, 51, 0.78);
+  color: #f4f0ff;
+  font-weight: 600;
+  flex: none;
+}
+.handsfree-off:hover { background: var(--navy); }
+#btn-hands-free[aria-pressed="true"] {
+  background: rgba(10, 92, 255, 0.18);
+  border-color: rgba(10, 92, 255, 0.55);
+  color: var(--blue);
+}
+html[data-theme="dark"] #btn-hands-free[aria-pressed="true"] { color: #9db7ff; }
+.settings-section .note { color: var(--muted); font-size: 13px; margin: 6px 0 10px; }
 .mic-flag {
   display: inline-block;
   margin: 6px 0 0;
@@ -615,6 +652,37 @@ html[data-theme="dark"] .settings-section input,
 html[data-theme="dark"] .settings-section select {
   background: rgba(7, 20, 51, 0.55);
 }
+.speed-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 520px;
+}
+.field .speed-row input[type="range"] {
+  flex: 1;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--blue);
+}
+.speed-label {
+  min-width: 48px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.preview-row {
+  align-items: center;
+  max-width: 520px;
+}
+.preview-row .note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.key-remember-row { margin: 10px 0 0; }
+#key-status { color: var(--muted); font-size: 13px; margin: 8px 0 10px; }
 .switch-row {
   display: flex;
   align-items: center;

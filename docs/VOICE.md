@@ -17,7 +17,9 @@ Silence made Whisper invent the word "you". Parakeet and Moonshine returned no w
 
 ## Spoken replies
 
-The spoken voice is Kokoro 82M English, int8, British speaker bf_emma. The runtime is sherpa-onnx 2.0.4 with a British lexicon built from the Misaki dictionaries. espeak-ng is not included. Loading both models took 2.6 s. After that, "Read the page title." transcribed in 0.27 s and a short spoken reply took 1.9 s. With both models loaded, the voice process used about 1.03 GB of memory. In the app, holding to talk starts that load. After release, the recognised words appeared in 1.16 s, and the job then read the page.
+The spoken voice is Kokoro 82M multi-language v1.0 at full precision, shipped as model.onnx under the Apache 2.0 licence. The default voice is bf_emma, and Settings offers a curated set of British and American English voices from the same model plus a speed control from 0.7x to 1.5x. The runtime is sherpa-onnx 2.0.4 with the British and American lexicons from the archive. espeak-ng is not included, and neither are its data folder, dictionary folders or Chinese language files.
+
+Replies are cleaned of Markdown and split into sentences before synthesis. Each sentence is made and sent in order, and playback starts as soon as the first sentence arrives. Stopping a job or starting a new reply cancels the remaining sentences.
 
 Piper voices can sound British, but the usual Piper path depends on espeak-ng, which is GPL. That path was not used.
 

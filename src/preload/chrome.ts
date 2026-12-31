@@ -26,8 +26,10 @@ const CHANNELS = new Set([
   'models:tts',
   'job:start',
   'job:stop',
+  'speech:cancel',
   'voice:transcribe',
   'voice:prepare',
+  'voice:preview',
   'voice:notices',
   'mic:set',
   'backup:save',
@@ -51,15 +53,21 @@ contextBridge.exposeInMainWorld('cordoval', {
     ipcRenderer.on('state:update', listener);
     return () => ipcRenderer.removeListener('state:update', listener);
   },
-  onAudio: (handler: (payload: { mime: string; data: string }) => void) => {
+  onAudio: (handler: (payload: { mime: string; data: string; sessionId?: string }) => void) => {
     const listener = (_event: unknown, payload: { mime: string; data: string }) => handler(payload);
     ipcRenderer.on('audio:play', listener);
     return () => ipcRenderer.removeListener('audio:play', listener);
   },
-  onAudioStop: (handler: () => void) => {
-    const listener = () => handler();
+  stopSpeaking: () => ipcRenderer.invoke('speech:cancel'),
+  onAudioStop: (handler: (payload?: { reason?: 'interrupt' | 'stop' }) => void) => {
+    const listener = (_event: unknown, payload?: { reason?: 'interrupt' | 'stop' }) => handler(payload);
     ipcRenderer.on('audio:stop', listener);
     return () => ipcRenderer.removeListener('audio:stop', listener);
+  },
+  onReplyFinished: (handler: () => void) => {
+    const listener = () => handler();
+    ipcRenderer.on('assistant:reply-finished', listener);
+    return () => ipcRenderer.removeListener('assistant:reply-finished', listener);
   },
   onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => {
     const listener = (_event: unknown, payload: { key: string; shift: boolean }) => handler(payload);

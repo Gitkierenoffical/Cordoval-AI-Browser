@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BrowserController, installAppMenu } from './browser';
-import { clearKey, saveKey } from './keystore';
-import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, OpenRouterError } from './openrouter';
+import { clearKey, saveKey, setKeyRemembered } from './keystore';
+import { chooseSpeechFormat } from '../shared/logic/speech';
+import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, speak as openRouterSpeak, OpenRouterError } from './openrouter';
 import { builtinVoice, pcmFromWav, speechStats, voiceEngine } from './voice';
 import { assetsDir, isTestMode, userDataDir } from './paths';
 import { getSettings, loadStore, updateSettings } from './store';
@@ -42,6 +43,7 @@ app.setPath('userData', userDataDir());
 
 app.whenReady().then(async () => {
   loadStore();
+  if (!getSettings().rememberKey) setKeyRemembered(false);
   installAppMenu();
   protocol.handle('cordoval', (request) => {
     const url = new URL(request.url);
@@ -98,7 +100,11 @@ function registerIpc(): void {
   handle('find:query', (_e, payload) => browser.find(String(payload.query || ''), payload.forward !== false), true);
   handle('zoom:set', (_e, payload) => browser.setZoom(Number(payload.zoom)), true);
   handle('settings:update', (_e, payload) => {
-    updateSettings(payload || {});
+    const previousRemember = getSettings().rememberKey;
+    const updated = updateSettings(payload || {});
+    if (payload && 'rememberKey' in payload && updated.rememberKey !== previousRemember) {
+      setKeyRemembered(updated.rememberKey);
+    }
     if (payload?.appearance) {
       const { nativeTheme } = require('electron');
       nativeTheme.themeSource = payload.appearance;
@@ -109,7 +115,8 @@ function registerIpc(): void {
   }, true);
 
   handle('key:save', async (_e, payload) => {
-    const result = saveKey(String(payload.key || ''));
+    const remember = payload?.remember === undefined ? getSettings().rememberKey : Boolean(payload.remember);
+    const result = saveKey(String(payload.key || ''), remember);
     if (result.ok) {
       try {
         await ensureChatModelForAccount();
@@ -167,6 +174,13 @@ function registerIpc(): void {
     return true;
   }, true);
 
+  handle('speech:cancel', () => {
+    browser.assistant.cancelSpeech();
+    voiceEngine.cancel();
+    browser.publish();
+    return true;
+  }, true);
+
   handle('voice:prepare', async () => {
     if (!builtinVoice(getSettings().sttModel) && !builtinVoice(getSettings().ttsModel)) return { ok: true };
     browser.voiceBusy = true;
@@ -187,6 +201,44 @@ function registerIpc(): void {
       return readFileSync(file, 'utf8');
     } catch {
       return 'Third-party notices are not available in this build.';
+    }
+  }, true);
+
+  handle('voice:preview', async (_e, payload) => {
+    const settings = getSettings();
+    const text = 'Hello. This is a preview of the selected voice.';
+    const model = String(payload?.model || settings.ttsModel || 'builtin');
+    const voice = String(payload?.voice || settings.ttsVoice || '');
+    const requestedSpeed = Number(payload?.speed ?? settings.ttsSpeed ?? 1.0);
+    const speed = Number.isFinite(requestedSpeed) ? Math.min(1.5, Math.max(0.7, requestedSpeed)) : 1.0;
+    browser.assistant.cancelSpeech();
+    if (builtinVoice(model)) {
+      try {
+        const result = await voiceEngine.speak(text, { voice, speed });
+        if (!result.ok || !result.wav) {
+          return { ok: false, message: result.message || 'The preview could not be made.' };
+        }
+        browser.playAudio(result.wav, 'audio/wav', browser.newAudioSession());
+        return { ok: true };
+      } catch {
+        return { ok: false, message: 'The preview could not be made.' };
+      }
+    }
+    try {
+      const models = await listTtsModels('');
+      const chosen = models.find((item) => item.id === model);
+      if (!chosen) return { ok: false, message: 'The spoken reply model is not available.' };
+      const format = chooseSpeechFormat(chosen.formats);
+      const chosenVoice = voice && chosen.voices.includes(voice) ? voice : chosen.voices[0] || '';
+      const result = await openRouterSpeak(chosen.id, text, chosenVoice, new AbortController().signal, format);
+      browser.assistant.addExternalCost(result.cost);
+      browser.playAudio(result.audio, result.mime, browser.newAudioSession());
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof OpenRouterError ? error.message : 'The preview could not be made.',
+      };
     }
   }, true);
 

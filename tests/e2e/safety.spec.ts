@@ -319,28 +319,66 @@ test('a field labelled through aria-labelledby is never typed into', async () =>
   pages.server.close();
 });
 
-test('a background page post does not ask during a read-only job', async () => {
+test('background requests after a harmless action prompt once with Block default', async () => {
   const { app, win, mock, pages } = await launch();
-  await openPage(win, `http://127.0.0.1:${pages.port}/weather.html`);
-  await win.fill('#prompt', 'weather job');
+  await openPage(win, `http://127.0.0.1:${pages.port}/background.html`);
+  await expect.poll(() => pages.hits.backgroundLoad).toBeGreaterThanOrEqual(1);
+  await win.waitForTimeout(400);
+  expect(app.windows().some((page) => page.url().includes('overlay.html') && page.isClosed() === false)).toBe(false);
+
+  await win.fill('#prompt', 'background harmless');
   await win.click('#prompt-form button[type="submit"]');
-  await expect(win.locator('#steps')).toContainText('The weather was read', { timeout: 30000 });
-  expect(app.windows().some((page) => page.url().includes('overlay.html'))).toBe(false);
-  const tab = pageWindow(app, 'weather.html');
-  if (!tab) throw new Error('Weather page did not open.');
-  await expect(tab.locator('#page-label')).toHaveText('Page 2');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await expect.poll(async () => overlay.locator('#overlay-detail').innerText()).toContain('/background-event?click=1');
+  await expect(overlay.locator('#overlay-detail')).toContainText('/background-event?click=2');
+  await expect(overlay.locator('#overlay-detail')).toContainText('/background-event?click=3');
+  expect(await overlay.locator('#overlay-cancel').innerText()).toBe('Block');
+  expect(await overlay.locator('#overlay-confirm').innerText()).toBe('Allow once');
+  await expect.poll(async () => overlay.locator('#overlay-cancel').getAttribute('class')).toContain('primary');
+  await expect.poll(async () => overlay.evaluate(() => document.activeElement?.id || '')).toBe('overlay-cancel');
+
+  await overlay.click('#overlay-cancel');
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return state.overlayOpen;
+  }).toBe(false);
+  await win.waitForTimeout(600);
+  expect(pages.hits.background).toBe(0);
+  expect(pages.hits.backgroundLoad).toBeGreaterThanOrEqual(1);
+  const closed = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+  expect(closed.overlayOpen).toBe(false);
   await app.close();
   mock.server.close();
   pages.server.close();
 });
 
-test('a busy research page finishes with no prompts and Buy still asks', async () => {
+test('a background page post asks during an action window and can be blocked', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/weather.html`);
+  await win.fill('#prompt', 'weather job');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await overlay.click('#overlay-cancel');
+  await expect(win.locator('#steps')).toContainText('The weather was read', { timeout: 30000 });
+  const tab = pageWindow(app, 'weather.html');
+  if (!tab) throw new Error('Weather page did not open.');
+  await expect(tab.locator('#page-label')).toHaveText('Page 2');
+  await win.waitForTimeout(700);
+  const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+  expect(state.overlayOpen).toBe(false);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a busy research page asks once for background posts and Buy still asks', async () => {
   const { app, win, mock, pages } = await launch();
   await openPage(win, `http://127.0.0.1:${pages.port}/busy.html`);
   await win.fill('#prompt', 'busy research');
   await win.click('#prompt-form button[type="submit"]');
+  const research = await waitForOverlay(app, 'Approval needed');
+  await research.click('#overlay-cancel');
   await expect(win.locator('#steps')).toContainText('The research finished', { timeout: 30000 });
-  expect(app.windows().some((page) => page.url().includes('overlay.html'))).toBe(false);
   const tab = pageWindow(app, 'busy.html');
   if (!tab) throw new Error('Busy page did not open.');
   await expect(tab.locator('#page-label')).toHaveText('Page 2');

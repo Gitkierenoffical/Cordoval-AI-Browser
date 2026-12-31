@@ -80,16 +80,19 @@ export interface VoiceModelChoice extends ModelChoice {
 export interface Settings {
   appearance: Appearance;
   spokenReplies: boolean;
+  handsFree: boolean;
   chatModel: string;
   sttModel: string;
   ttsModel: string;
   ttsVoice: string;
+  ttsSpeed: number;
   spendingLimitUsd: number;
   stepLimit: number;
   searchEngine: 'duckduckgo' | 'bing';
   assistantOpen: boolean;
   firstUseAccepted: boolean;
   pushToTalkToggle: boolean;
+  rememberKey: boolean;
 }
 
 export interface PublicState {
@@ -101,6 +104,7 @@ export interface PublicState {
   settings: Settings;
   hasKey: boolean;
   keyStorage: 'encrypted' | 'memory' | 'none';
+  encryptionAvailable: boolean;
   assistantState: AssistantState;
   assistantOpen: boolean;
   micActive: boolean;
@@ -142,6 +146,7 @@ export interface OverlayPayload {
   theme?: 'light' | 'dark';
   confirmLabel?: string;
   cancelLabel?: string;
+  defaultAction?: 'confirm' | 'block';
   extraLabel?: string;
   approval?: ApprovalRequest;
   permission?: { id: string; origin: string; permission: string };
@@ -154,17 +159,20 @@ export interface OverlayPayload {
 export const DEFAULT_SETTINGS: Settings = {
   appearance: 'system',
   spokenReplies: true,
+  handsFree: false,
   chatModel: '',
   sttModel: 'builtin',
   ttsModel: 'builtin',
-  ttsVoice: '',
+  ttsVoice: 'bf_emma',
+  ttsSpeed: 1.0,
   spendingLimitUsd: 1,
   stepLimit: 25,
   searchEngine: 'duckduckgo',
   assistantOpen: true,
   firstUseAccepted: false,
   pushToTalkToggle: false,
+  rememberKey: true,
 };
 
 export const APP_NAME = 'Cordoval AI Browser';
-export const APP_VERSION = '1.0.0-beta.1';
+export const APP_VERSION = '1.0.0-beta.2';

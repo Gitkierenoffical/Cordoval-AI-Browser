@@ -7,10 +7,17 @@ import { startMock } from '../mock-openrouter/server.cjs';
 
 export function serveFixtures() {
   const root = join(process.cwd(), 'tests/fixtures');
-  const hits = { bought: 0, submitted: 0, deleted: 0 };
+  const hits = { bought: 0, submitted: 0, deleted: 0, background: 0, backgroundLoad: 0 };
   const server = createServer((req, res) => {
     const file = (req.url || '/').split('?')[0];
     if (req.method === 'POST' && file === '/v2/event') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    if (req.method === 'POST' && file === '/background-event') {
+      if ((req.url || '').includes('load=')) hits.backgroundLoad += 1;
+      else hits.background += 1;
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('ok');
       return;

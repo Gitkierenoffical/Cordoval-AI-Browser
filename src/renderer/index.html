@@ -161,6 +161,10 @@
               <button type="button" id="btn-stop" class="stop" hidden>Stop</button>
             </div>
           </div>
+          <div id="handsfree-banner" class="handsfree-banner" role="status" hidden>
+            <span id="handsfree-status">Listening (hands-free)</span>
+            <button type="button" id="btn-handsfree-off" class="handsfree-off">Turn off</button>
+          </div>
           <div class="orb-wrap">
             <div class="orb-stage small">
               <div id="orb" class="orb idle" role="img" aria-label="Assistant idle"></div>
@@ -176,6 +180,7 @@
             <textarea id="prompt" rows="3" placeholder="Type what you want done"></textarea>
             <div class="prompt-actions">
               <button type="button" id="btn-talk" aria-pressed="false">Hold to talk</button>
+              <button type="button" id="btn-hands-free" aria-pressed="false">Hands-free</button>
               <button type="submit" class="primary">Send</button>
             </div>
           </form>

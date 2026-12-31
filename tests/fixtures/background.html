@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Background requests</title>
+  </head>
+  <body>
+    <h1>Background requests</h1>
+    <p id="status">idle</p>
+    <button type="button" id="next">Next page</button>
+    <script>
+      fetch('/background-event?load=fetch', { method: 'POST', body: 'load' });
+      navigator.sendBeacon('/background-event?load=beacon', 'load');
+      document.getElementById('next').addEventListener('click', () => {
+        document.getElementById('status').textContent = 'clicked';
+        fetch('/background-event?click=1', { method: 'POST', body: 'one' });
+        fetch('/background-event?click=2', { method: 'POST', body: 'two' });
+        navigator.sendBeacon('/background-event?click=3', 'three');
+      });
+    </script>
+  </body>
+</html>

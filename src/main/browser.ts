@@ -15,7 +15,13 @@ import {
 } from 'electron';
 import { pathToFileURL } from 'node:url';
 import { assistantMayOpen, isPrivateHost, pageLooksBlocked, normaliseAddress } from '../shared/logic/urls';
-import { decideApproval, isExecutableName, isTelemetryRequest } from '../shared/logic/approval';
+import { decideApproval, isExecutableName } from '../shared/logic/approval';
+import {
+  formatBackgroundDetail,
+  NetworkGuard,
+  shouldHoldBackgroundRequest,
+  type BackgroundRequestBatch,
+} from '../shared/logic/network-guard';
 import { lookup } from 'node:dns/promises';
 import type {
   ApprovalRequest,
@@ -37,7 +43,7 @@ import {
   setBookmarks,
   updateSettings,
 } from './store';
-import { hasStoredKey, keyStorageMode, loadKey } from './keystore';
+import { encryptionAvailable, hasStoredKey, keyStorageMode, loadKey } from './keystore';
 
 const TITLE = 46;
 const TABS = 50;
@@ -45,6 +51,10 @@ const TOOLBAR = 62;
 const FIND = 52;
 const INSET = 12;
 const ASSISTANT = 404;
+
+function overlayPayloadKey(payload: OverlayPayload): string {
+  return payload.approval?.id || payload.permission?.id || payload.certificate?.id || '';
+}
 
 interface Tab {
   id: string;
@@ -73,8 +83,13 @@ export class BrowserController {
   zoom = 1;
   approvedNetwork: { url: string; method: string; bind: 'exact' | 'next'; until: number } | null = null;
   assistantActionUntil = 0;
+  assistantActionId: string | null = null;
   overlayQueue: OverlayPayload[] = [];
   overlayBusy = false;
+  private overlayCurrentKey = '';
+  private overlayCurrentPayload: OverlayPayload | null = null;
+  private overlayRefresh = new Map<string, OverlayPayload>();
+  private networkGuard: NetworkGuard;
   speechStop = 0;
   transcribeAbort: AbortController | null = null;
   voiceBusy = false;
@@ -87,6 +102,13 @@ export class BrowserController {
 
   constructor() {
     this.assistant = new AssistantController(this);
+    this.networkGuard = new NetworkGuard(
+      {
+        onChange: (batch, created) => this.onNetworkBatchChange(batch, created),
+        onSettled: (batch) => this.onNetworkBatchSettled(batch),
+      },
+      () => randomUUID(),
+    );
   }
 
   async createWindow(): Promise<void> {
@@ -120,6 +142,7 @@ export class BrowserController {
     win.once('ready-to-show', () => win.show());
     win.on('resize', () => this.layout());
     win.on('closed', () => {
+      this.networkGuard.cancelAll();
       for (const tab of this.tabs) tab.view.webContents.close();
       this.overlay?.webContents.close();
       this.window = null;
@@ -184,9 +207,71 @@ export class BrowserController {
   agentPageUrl = '';
 
   noteAssistantAction(watchFetch = false): void {
-    this.assistantActionUntil = Date.now() + 8000;
+    this.assistantActionId = randomUUID();
+    this.assistantActionUntil = Date.now() + 5000;
     this.agentPageUrl = this.activeUrl();
     this.watchScriptedClick = watchFetch;
+  }
+
+  private networkBatchPayload(batch: BackgroundRequestBatch): OverlayPayload {
+    const detail = formatBackgroundDetail(batch.requests);
+    const rawSite = batch.requests[0]?.url || '';
+    let site = rawSite;
+    try {
+      site = new URL(rawSite).host;
+    } catch {
+      site = rawSite;
+    }
+    const count = batch.requests.length;
+    return {
+      kind: 'approval',
+      title: 'Approval needed',
+      body:
+        count === 1
+          ? 'A page is trying to send a background request after an assistant action.'
+          : 'A page is trying to send background requests after an assistant action.',
+      detail,
+      confirmLabel: 'Allow once',
+      cancelLabel: 'Block',
+      defaultAction: 'block',
+      approval: {
+        id: batch.id,
+        site,
+        action: count === 1 ? 'Background request' : 'Background requests',
+        data: detail,
+        reason: 'A page tried to send data after an assistant action that was not approved for that request.',
+      },
+    };
+  }
+
+  private onNetworkBatchChange(batch: BackgroundRequestBatch, created: boolean): void {
+    const payload = this.networkBatchPayload(batch);
+    if (created) {
+      this.overlayWaiters.set(batch.id, (value) => {
+        this.networkGuard.resolve(batch.actionId, value === 'allow');
+      });
+      this.assistant.setState('waiting');
+      void this.showOverlay(payload);
+      return;
+    }
+    this.updateOverlay(payload);
+  }
+
+  private onNetworkBatchSettled(batch: BackgroundRequestBatch): void {
+    this.overlayWaiters.delete(batch.id);
+    this.resumeAfterApproval();
+    this.publish();
+  }
+
+  private cancelNetworkBatches(hidePrompt = false): void {
+    if (!this.networkGuard.hasPending()) return;
+    const ids = new Set(this.networkGuard.pendingIds());
+    const showing = ids.has(this.overlayCurrentKey);
+    this.networkGuard.cancelAll();
+    for (const id of ids) this.overlayRefresh.delete(id);
+    if (!hidePrompt) return;
+    this.overlayQueue = this.overlayQueue.filter((item) => !(item.approval && ids.has(item.approval.id)));
+    if (showing) this.hideOverlay();
   }
 
   noteApprovedNetwork(url: string, method: string, bind: 'exact' | 'next' = 'exact'): void {
@@ -229,9 +314,11 @@ export class BrowserController {
     this.assistant.stop();
     this.jobRunning = false;
     this.approvedNetwork = null;
+    this.assistantActionId = null;
     this.assistantActionUntil = 0;
     this.watchScriptedClick = false;
     this.agentPageUrl = '';
+    this.networkGuard.cancelAll();
     for (const [id, waiter] of this.overlayWaiters) {
       waiter('deny');
       this.overlayWaiters.delete(id);
@@ -239,9 +326,12 @@ export class BrowserController {
     this.overlayQueue = [];
     this.overlayBusy = false;
     this.overlayEpoch += 1;
+    this.overlayRefresh.clear();
+    this.overlayCurrentKey = '';
+    this.overlayCurrentPayload = null;
     this.currentApproval = null;
     this.hideOverlay();
-    this.window?.webContents.send('audio:stop');
+    this.stopAudio('stop');
     this.transcribeAbort?.abort();
     this.voiceBusy = false;
     this.activeTab()?.view.webContents.stop();
@@ -361,53 +451,27 @@ export class BrowserController {
           finish(false);
           return;
         }
-        if (!this.jobRunning && Date.now() > this.assistantActionUntil) {
+        const resourceType = details.resourceType || 'other';
+        if (
+          !shouldHoldBackgroundRequest(method, resourceType, {
+            actionId: this.assistantActionId,
+            actionUntil: this.assistantActionUntil,
+            now: Date.now(),
+          })
+        ) {
           finish(true);
           return;
         }
-        const navigation = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
-        const scriptedFetch = this.watchScriptedClick && (details.resourceType === 'xhr' || details.resourceType === 'fetch' || details.resourceType === 'other');
-        if (method !== 'GET' && method !== 'HEAD' && (navigation || scriptedFetch)) {
-          if (isTelemetryRequest(details.url, details.resourceType)) {
-            finish(true);
-            return;
-          }
-          if (this.consumeApprovedNetwork(details.url, method)) {
-            finish(true);
-            return;
-          }
-          if (Date.now() > this.assistantActionUntil) {
-            finish(true);
-            return;
-          }
-          if (scriptedFetch && this.agentPageUrl && this.activeUrl() !== this.agentPageUrl) {
-            finish(true);
-            return;
-          }
-          const id = randomUUID();
-          this.assistant.setState('waiting');
-          void this.showOverlay({
-            kind: 'approval',
-            title: 'Approval needed',
-            body: 'A page is trying to send data after an assistant action.',
-            detail: `${method} ${details.url}`,
-            confirmLabel: 'Allow once',
-            cancelLabel: 'Block',
-            approval: {
-              id,
-              site: details.url,
-              action: `${method} request`,
-              data: details.url,
-              reason: 'A form or page tried to send data after an assistant action that was not approved for that request.',
-            },
-          });
-          this.overlayWaiters.set(id, (value) => {
-            finish(value === 'allow');
-            this.resumeAfterApproval();
-          });
+        if (this.consumeApprovedNetwork(details.url, method)) {
+          finish(true);
           return;
         }
-        finish(true);
+        const actionId = this.assistantActionId;
+        if (!actionId) {
+          finish(true);
+          return;
+        }
+        this.networkGuard.request(actionId, { method, resourceType, url: details.url }, (allow) => finish(allow));
       })();
     });
   }
@@ -484,6 +548,16 @@ export class BrowserController {
       this.overlayBusy = false;
       return;
     }
+    const key = overlayPayloadKey(payload);
+    const refreshed = key ? this.overlayRefresh.get(key) : undefined;
+    if (refreshed) {
+      this.overlayRefresh.delete(key);
+      payload = { ...refreshed, still: payload.still };
+    }
+    if (key) {
+      this.overlayCurrentKey = key;
+      this.overlayCurrentPayload = payload;
+    }
     if (!this.window.contentView.children.includes(view)) {
       this.window.contentView.addChildView(view);
     }
@@ -493,11 +567,33 @@ export class BrowserController {
     view.webContents.send('overlay:show', { ...payload, theme: dark ? 'dark' : 'light' });
   }
 
+  private updateOverlay(payload: OverlayPayload): void {
+    const key = overlayPayloadKey(payload);
+    if (!key) return;
+    this.overlayRefresh.set(key, payload);
+    if (!this.overlay || !this.window || !this.overlayVisible()) return;
+    if (this.overlayCurrentKey !== key) return;
+    const appearance = getSettings().appearance;
+    const dark = appearance === 'dark' || (appearance === 'system' && nativeTheme.shouldUseDarkColors);
+    const next: OverlayPayload = {
+      ...payload,
+      still: this.overlayCurrentPayload?.still,
+      theme: dark ? 'dark' : 'light',
+    };
+    this.overlayCurrentPayload = next;
+    this.overlayRefresh.delete(key);
+    this.overlay.webContents.send('overlay:show', next);
+  }
+
   hideOverlay(): void {
     if (!this.window || !this.overlay) return;
     if (this.window.contentView.children.includes(this.overlay)) {
       this.window.contentView.removeChildView(this.overlay);
     }
+    const key = this.overlayCurrentKey;
+    if (key) this.overlayRefresh.delete(key);
+    this.overlayCurrentKey = '';
+    this.overlayCurrentPayload = null;
     this.overlayBusy = false;
     const next = this.overlayQueue.shift();
     this.layout();
@@ -710,6 +806,7 @@ export class BrowserController {
     const target = id || this.activeTabId;
     const index = this.tabs.findIndex((tab) => tab.id === target);
     if (index < 0 || !this.window) return;
+    this.cancelNetworkBatches(true);
     const [tab] = this.tabs.splice(index, 1);
     this.window.contentView.removeChildView(tab.view);
     tab.view.webContents.close();
@@ -874,10 +971,24 @@ export class BrowserController {
   }
 
   lastSpokenBytes = 0;
+  private audioEpoch = 0;
 
-  playAudio(audio: Buffer, mime: string): void {
+  newAudioSession(): string {
+    this.audioEpoch += 1;
+    return `speech-${this.audioEpoch}`;
+  }
+
+  playAudio(audio: Buffer, mime: string, sessionId = ''): void {
     this.lastSpokenBytes = audio.length;
-    this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64') });
+    this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64'), sessionId });
+  }
+
+  stopAudio(reason: 'interrupt' | 'stop' = 'interrupt'): void {
+    this.window?.webContents.send('audio:stop', { reason });
+  }
+
+  notifyReplyFinished(): void {
+    this.window?.webContents.send('assistant:reply-finished');
   }
 
   publish(): void {
@@ -908,6 +1019,7 @@ export class BrowserController {
       settings: getSettings(),
       hasKey: hasStoredKey() || Boolean(loadKey()),
       keyStorage: keyStorageMode(),
+      encryptionAvailable: encryptionAvailable(),
       assistantState: this.assistant.state,
       assistantOpen: getSettings().assistantOpen,
       micActive: this.micActive,
