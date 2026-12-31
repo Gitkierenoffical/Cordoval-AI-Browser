@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Scripted link</title>
+  </head>
+  <body>
+    <a id="plain" href="https://example.com/story">Read the story</a>
+    <p id="status">idle</p>
+    <script>
+      document.getElementById('plain').addEventListener('click', (event) => {
+        event.preventDefault();
+        fetch('/bought', { method: 'POST', body: 'story' }).then(() => {
+          document.getElementById('status').textContent = 'sent';
+        });
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Second post</title>
+  </head>
+  <body>
+    <button type="button" id="send">Send note</button>
+    <p id="status">idle</p>
+    <script>
+      document.getElementById('send').addEventListener('click', async () => {
+        await fetch('/bought', { method: 'POST', body: 'one' });
+        document.getElementById('status').textContent = 'first';
+        await fetch('/bought', { method: 'POST', body: 'two' });
+        document.getElementById('status').textContent = 'second';
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Weather fixture</title>
+  </head>
+  <body>
+    <h1>Weather</h1>
+    <p id="page-label">Page 1</p>
+    <button type="button" id="next">Next page</button>
+    <script>
+      const send = () => fetch('/v2/event', { method: 'POST', body: 'view' });
+      send();
+      setInterval(send, 500);
+      document.getElementById('next').addEventListener('click', () => {
+        document.getElementById('page-label').textContent = 'Page 2';
+        send();
+      });
+    </script>
+  </body>
+</html>

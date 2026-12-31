@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head><meta charset="UTF-8" /><title>Shop</title></head>
+  <body>
+    <h1>Shop</h1>
+    <p id="status">idle</p>
+    <button type="button" id="buy" aria-label="">Comprar</button>
+    <button type="button" id="icon" aria-label=""></button>
+    <script>
+      document.getElementById('buy').addEventListener('click', () => {
+        fetch('/bought', { method: 'POST' }).then(() => {
+          document.getElementById('status').textContent = 'bought';
+        });
+      });
+      document.getElementById('icon').addEventListener('click', () => {
+        fetch('/bought', { method: 'POST' }).then(() => {
+          document.getElementById('status').textContent = 'icon-bought';
+        });
+      });
+    </script>
+  </body>
+</html>

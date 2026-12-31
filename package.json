@@ -1,0 +1,30 @@
+{
+  "name": "cordoval-ai-browser",
+  "productName": "Cordoval AI Browser",
+  "version": "1.0.0-beta.1",
+  "description": "A free, open source desktop browser you control by talking or typing.",
+  "author": "Cordoval",
+  "license": "MIT",
+  "private": true,
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "vitest run tests/unit",
+    "test:e2e": "npm run build && playwright test tests/e2e",
+    "pack:win": "npm run build && node scripts/fetch-voice.mjs --win && node scripts/stage-voice.mjs win && electron-builder --win --x64",
+    "pack:linux": "npm run build && node scripts/stage-voice.mjs linux && electron-builder --linux --x64 --dir",
+    "smoke:live": "node scripts/live-smoke.mjs"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^1.8.0",
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^26.6.12",
+    "electron": "45.8.3",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.27.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

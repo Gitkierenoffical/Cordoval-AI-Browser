@@ -1,0 +1,111 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import {
+  DEFAULT_SETTINGS,
+  type Bookmark,
+  type HistoryEntry,
+  type JobRecord,
+  type Settings,
+} from '../shared/types';
+import { dataFile, userDataDir } from './paths';
+
+interface DiskState {
+  settings: Settings;
+  bookmarks: Bookmark[];
+  history: HistoryEntry[];
+  jobs: JobRecord[];
+}
+
+const state: DiskState = {
+  settings: { ...DEFAULT_SETTINGS },
+  bookmarks: [],
+  history: [],
+  jobs: [],
+};
+
+function readJson<T>(name: string, fallback: T): T {
+  const path = dataFile(name);
+  if (!existsSync(path)) return fallback;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(name: string, value: unknown): void {
+  const path = dataFile(name);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(value, null, 2));
+}
+
+export function loadStore(): void {
+  mkdirSync(userDataDir(), { recursive: true });
+  state.settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>('settings.json', {}) };
+  for (const key of ['chatModel', 'sttModel', 'ttsModel'] as const) {
+    if (state.settings[key].toLowerCase().includes('llama')) state.settings[key] = '';
+  }
+  if (!state.settings.sttModel || state.settings.sttModel === 'openai/whisper-1') state.settings.sttModel = 'builtin';
+  if (!state.settings.ttsModel) state.settings.ttsModel = 'builtin';
+  state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
+  state.history = readJson<HistoryEntry[]>('history.json', []);
+  state.jobs = readJson<JobRecord[]>('jobs.json', []);
+}
+
+export function getSettings(): Settings {
+  return state.settings;
+}
+
+export function updateSettings(patch: Partial<Settings>): Settings {
+  const next = { ...patch };
+  for (const key of ['chatModel', 'sttModel', 'ttsModel'] as const) {
+    const value = next[key];
+    if (typeof value === 'string' && value.toLowerCase().includes('llama')) delete next[key];
+  }
+  state.settings = { ...state.settings, ...next };
+  writeJson('settings.json', state.settings);
+  return state.settings;
+}
+
+export function getBookmarks(): Bookmark[] {
+  return state.bookmarks;
+}
+
+export function setBookmarks(bookmarks: Bookmark[]): void {
+  state.bookmarks = bookmarks;
+  writeJson('bookmarks.json', bookmarks);
+}
+
+export function getHistory(): HistoryEntry[] {
+  return state.history;
+}
+
+export function addHistory(entry: HistoryEntry): void {
+  if (!entry.url || entry.url.startsWith('cordoval://')) return;
+  state.history = [entry, ...state.history.filter((item) => item.url !== entry.url)].slice(0, 2000);
+  writeJson('history.json', state.history);
+}
+
+export function clearHistory(): void {
+  state.history = [];
+  writeJson('history.json', state.history);
+}
+
+export function setHistory(history: HistoryEntry[]): void {
+  state.history = history;
+  writeJson('history.json', history);
+}
+
+export function getJobs(): JobRecord[] {
+  return state.jobs;
+}
+
+export function saveJob(job: JobRecord): void {
+  state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)].slice(0, 200);
+  writeJson('jobs.json', state.jobs);
+}
+
+export function setJobs(jobs: JobRecord[]): void {
+  state.jobs = jobs;
+  writeJson('jobs.json', jobs);
+}

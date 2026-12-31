@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head><meta charset="UTF-8" /><title>Inner</title></head>
+  <body>
+    <p id="status">idle</p>
+    <button type="button" id="pay">Pay now</button>
+    <script>
+      document.getElementById('pay').addEventListener('click', () => {
+        fetch('/bought', { method: 'POST' }).then(() => {
+          document.getElementById('status').textContent = 'paid';
+        });
+      });
+    </script>
+  </body>
+</html>

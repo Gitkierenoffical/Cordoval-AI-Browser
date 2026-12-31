@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Stable ids</title>
+  </head>
+  <body>
+    <div id="list">
+      <button type="button" id="keep">Keep me</button>
+    </div>
+    <p id="status">untouched</p>
+    <script>
+      document.getElementById('keep').addEventListener('click', () => {
+        document.getElementById('status').textContent = 'kept';
+      });
+      window.insertSilent = function () {
+        const extra = document.createElement('button');
+        extra.type = 'button';
+        extra.id = 'extra';
+        extra.setAttribute('aria-label', 'Inserted');
+        extra.addEventListener('click', () => {
+          document.getElementById('status').textContent = 'wrong';
+        });
+        document.getElementById('list').prepend(extra);
+      };
+    </script>
+  </body>
+</html>

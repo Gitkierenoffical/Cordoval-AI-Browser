@@ -1,0 +1,835 @@
+interface CordovalApi {
+  invoke: (channel: string, payload?: unknown) => Promise<any>;
+  onState: (handler: (state: any) => void) => void;
+  onAudio: (handler: (payload: { mime: string; data: string }) => void) => void;
+  onAudioStop: (handler: () => void) => void;
+  onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => void;
+}
+
+const api = (window as unknown as { cordoval: CordovalApi }).cordoval;
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
+
+let state: any = null;
+let media: MediaStream | null = null;
+let recorder: MediaRecorder | null = null;
+let chunks: Blob[] = [];
+let audioContext: AudioContext | null = null;
+let analyser: AnalyserNode | null = null;
+let levelTimer = 0;
+let panelMode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs' | null = null;
+let settingsBuilt = false;
+let playing: HTMLAudioElement | null = null;
+let ttsChoices: any[] = [];
+let talkToken = 0;
+
+function applyTheme(appearance: string): void {
+  const dark =
+    appearance === 'dark' ||
+    (appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function inlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+}
+
+function renderMarkdown(raw: string): string {
+  const lines = escapeHtml(raw).split(/\n/);
+  const out: string[] = [];
+  let list: 'ul' | 'ol' | null = null;
+  const close = () => {
+    if (!list) return;
+    out.push(`</${list}>`);
+    list = null;
+  };
+  for (const line of lines) {
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (bullet || numbered) {
+      const kind = bullet ? 'ul' : 'ol';
+      if (list !== kind) {
+        close();
+        out.push(`<${kind}>`);
+        list = kind;
+      }
+      out.push(`<li>${inlineMarkdown((bullet || numbered)?.[1] || '')}</li>`);
+      continue;
+    }
+    close();
+    if (!line.trim()) continue;
+    out.push(`<p>${inlineMarkdown(line)}</p>`);
+  }
+  close();
+  return out.join('') || `<p>${inlineMarkdown(escapeHtml(raw))}</p>`;
+}
+
+function clearAssistantError(): void {
+  const err = $('assistant-error');
+  err.hidden = true;
+  err.textContent = '';
+}
+
+function setOrb(el: HTMLElement, next: string, label: string): void {
+  const level = el.style.getPropertyValue('--level') || '0';
+  el.className = `orb ${next}`;
+  el.style.setProperty('--level', level);
+  el.setAttribute('aria-label', label);
+}
+
+function render(next: any): void {
+  state = next;
+  applyTheme(next.settings.appearance);
+  renderTabs();
+  const active = next.tabs.find((tab: any) => tab.id === next.activeTabId);
+  const shownUrl = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html') ? '' : active.url;
+  const address = $('address') as HTMLInputElement;
+  if (document.activeElement !== address) address.value = shownUrl;
+  ($('btn-back') as HTMLButtonElement).disabled = !active?.canGoBack;
+  ($('btn-forward') as HTMLButtonElement).disabled = !active?.canGoForward;
+  ($('btn-reload') as HTMLButtonElement).hidden = Boolean(active?.loading);
+  ($('btn-stopnav') as HTMLButtonElement).hidden = !active?.loading;
+  const newtab = $('newtab');
+  const isNewTab = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html');
+  newtab.hidden = !isNewTab;
+  $('assistant').hidden = !next.assistantOpen;
+  renderAssistant();
+  renderFind();
+  renderShelves();
+  ($('first-use') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
+  ($('first-use-backdrop') as HTMLElement).hidden = Boolean(next.settings.firstUseAccepted);
+  ($('zoom-label') as HTMLElement).textContent = `${Math.round((next.zoom || 1) * 100)}%`;
+  if (panelMode && panelMode !== 'settings') renderPanel();
+  else if (panelMode === 'settings' && !settingsBuilt) renderPanel();
+}
+
+function renderTabs(): void {
+  const strip = $('tabstrip');
+  strip.innerHTML = '';
+  for (const tab of state.tabs) {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '') + (tab.loading ? ' loading' : '');
+    el.setAttribute('role', 'tab');
+    el.tabIndex = 0;
+    if (tab.favicon) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = tab.favicon;
+      el.appendChild(img);
+    } else {
+      const mark = document.createElement('span');
+      mark.className = 'tab-fallback';
+      el.appendChild(mark);
+    }
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = tab.title || 'New tab';
+    el.title = tab.title || 'New tab';
+    el.appendChild(title);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'tab-close';
+    close.setAttribute('aria-label', 'Close tab');
+    close.title = 'Close tab';
+    close.textContent = '×';
+    el.appendChild(close);
+    el.addEventListener('click', () => api.invoke('tab:switch', { id: tab.id }));
+    close.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void api.invoke('tab:close', { id: tab.id });
+    });
+    strip.appendChild(el);
+  }
+  const add = document.createElement('button');
+  add.className = 'tab-add';
+  add.type = 'button';
+  add.textContent = '+';
+  add.setAttribute('aria-label', 'New tab');
+  add.title = 'New tab';
+  add.addEventListener('click', () => api.invoke('tab:new', {}));
+  strip.appendChild(add);
+}
+
+function renderAssistant(): void {
+  const labels: Record<string, string> = {
+    idle: 'Idle',
+    listening: 'Listening',
+    thinking: 'Thinking',
+    working: 'Working',
+    waiting: 'Waiting for approval',
+    error: 'Something went wrong',
+  };
+  const label = state.voiceBusy ? 'Getting your voice ready' : labels[state.assistantState] || 'Idle';
+  setOrb($('orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
+  setOrb($('hero-orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
+  $('orb-label').textContent = label;
+  ($('mic-flag') as HTMLElement).hidden = !state.micActive;
+  ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
+  ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
+  const working = ['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState);
+  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy && !state.micActive;
+  const steps = $('steps');
+  steps.innerHTML = '';
+  const items = state.currentJob?.steps || [];
+  items.forEach((step: any, index: number) => {
+    const li = document.createElement('li');
+    li.innerHTML = renderMarkdown(String(step.text || ''));
+    if (index === items.length - 1) li.className = 'current';
+    steps.appendChild(li);
+  });
+  const cost = state.currentJob?.cost;
+  if (!state.currentJob) $('cost').textContent = 'No cost yet';
+  else if (cost?.known) $('cost').textContent = `Cost: ${cost.usd === 0 ? '$0.00' : `$${Number(cost.usd).toFixed(cost.usd > 0 && cost.usd < 0.01 ? 6 : 4)}`}`;
+  else $('cost').textContent = cost?.note || 'Cost not available';
+  const limit = state.settings?.stepLimit || 0;
+  $('progress').textContent = state.currentJob ? `${items.length} of ${limit} steps` : '';
+}
+
+function renderShelves(): void {
+  const recent = (state.history || []).slice(0, 6);
+  const bookmarks = (state.bookmarks || []).slice(0, 6);
+  fillShelf('recent-shelf', 'recent-list', recent);
+  fillShelf('bookmark-shelf', 'bookmark-shelf-list', bookmarks);
+}
+
+function fillShelf(sectionId: string, listId: string, items: { title: string; url: string }[]): void {
+  const section = $(sectionId);
+  const list = $(listId);
+  list.innerHTML = '';
+  section.hidden = items.length === 0;
+  const empty = document.getElementById('shelf-empty');
+  if (empty) {
+    const any = (state.history || []).length > 0 || (state.bookmarks || []).length > 0;
+    empty.hidden = true;
+    void any;
+  }
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = item.title || item.url;
+    button.title = item.url;
+    button.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
+    list.appendChild(button);
+  }
+}
+
+function renderPanel(): void {
+  const panel = $('panel');
+  panel.hidden = false;
+  void api.invoke('ui:panel', { open: true });
+  if (panelMode === 'settings') {
+    settingsBuilt = true;
+    panel.innerHTML = `
+      <div class="settings-shell">
+        <h2>Settings</h2>
+        <section class="settings-section">
+          <h3>AI connection</h3>
+          <label class="field" for="key">OpenRouter key
+            <input id="key" type="password" autocomplete="off" placeholder="${state.hasKey ? 'A key is saved' : 'Paste your key'}" />
+          </label>
+          <div class="row">
+            <button type="button" id="save-key">Save key</button>
+            <button type="button" id="test-key">Test key</button>
+            <button type="button" id="clear-key">Remove key</button>
+          </div>
+          <p id="key-status">${state.keyStorage === 'memory' ? 'Secure encryption is not available, so the key is kept in memory for this session only.' : ''}</p>
+          <label class="field" for="model-search">Search models
+            <input id="model-search" placeholder="Search models" />
+          </label>
+          <label class="field" for="chat-model">Model
+            <select id="chat-model"></select>
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Voice</h3>
+          <label class="field" for="stt-model">Speech to text
+            <select id="stt-model"></select>
+          </label>
+          <p class="note">Built-in speech stays on this computer. OpenRouter speech is paid and needs credit.</p>
+          <label class="field" for="tts-model">Spoken replies
+            <select id="tts-model"></select>
+          </label>
+          <label class="field" for="tts-voice">Voice
+            <select id="tts-voice"></select>
+          </label>
+          <div class="switch-row">
+            <span id="spoken-label">Spoken replies</span>
+            <label class="switch">
+              <input id="spoken" type="checkbox" aria-labelledby="spoken-label" ${state.settings.spokenReplies ? 'checked' : ''}/>
+              <span></span>
+            </label>
+          </div>
+        </section>
+        <section class="settings-section">
+          <h3>Limits</h3>
+          <label class="field" for="spend">Spending limit per job (US dollars)
+            <input id="spend" type="number" min="0.01" step="0.01" value="${state.settings.spendingLimitUsd}" />
+          </label>
+          <label class="field" for="steps-limit">Step limit
+            <input id="steps-limit" type="number" min="1" step="1" value="${state.settings.stepLimit}" />
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Appearance</h3>
+          <label class="field" for="appearance">Appearance
+            <select id="appearance">
+              <option value="system">Match the system</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+        </section>
+        <section class="settings-section">
+          <h3>Data and privacy</h3>
+          <p>Backup does not include your OpenRouter key. With built-in voice, recordings stay on this computer. The words, as text, and page content still go to OpenRouter and the chosen AI provider.</p>
+          <button type="button" id="show-notices">Third-party notices</button>
+          <pre id="notices" hidden></pre>
+          <div class="row">
+            <button type="button" id="save-settings">Save settings</button>
+            <button type="button" id="backup">Backup</button>
+            <button type="button" id="load-backup">Load backup</button>
+            <button type="button" id="close-panel">Close</button>
+          </div>
+        </section>
+      </div>
+    `;
+    (document.getElementById('appearance') as HTMLSelectElement).value = state.settings.appearance;
+    void fillModels();
+    document.getElementById('save-key')?.addEventListener('click', async () => {
+      const key = (document.getElementById('key') as HTMLInputElement).value;
+      const result = await api.invoke('key:save', { key });
+      (document.getElementById('key-status') as HTMLElement).textContent = result.message;
+      (document.getElementById('key') as HTMLInputElement).value = '';
+      void fillModels();
+    });
+    document.getElementById('test-key')?.addEventListener('click', async () => {
+      const result = await api.invoke('key:test');
+      (document.getElementById('key-status') as HTMLElement).textContent = result.message;
+    });
+    document.getElementById('clear-key')?.addEventListener('click', () => api.invoke('key:clear'));
+    document.getElementById('save-settings')?.addEventListener('click', async () => {
+      await api.invoke('settings:update', {
+        chatModel: (document.getElementById('chat-model') as HTMLSelectElement).value,
+        sttModel: (document.getElementById('stt-model') as HTMLSelectElement).value,
+        ttsModel: (document.getElementById('tts-model') as HTMLSelectElement).value,
+        ttsVoice: (document.getElementById('tts-voice') as HTMLSelectElement).value,
+        spendingLimitUsd: Number((document.getElementById('spend') as HTMLInputElement).value),
+        stepLimit: Number((document.getElementById('steps-limit') as HTMLInputElement).value),
+        appearance: (document.getElementById('appearance') as HTMLSelectElement).value,
+        spokenReplies: (document.getElementById('spoken') as HTMLInputElement).checked,
+      });
+    });
+    document.getElementById('backup')?.addEventListener('click', () => api.invoke('backup:save'));
+    document.getElementById('load-backup')?.addEventListener('click', async () => {
+      const message = await api.invoke('backup:load');
+      const status = document.getElementById('key-status');
+      if (status) status.textContent = String(message || '');
+    });
+    document.getElementById('tts-model')?.addEventListener('change', () => fillVoices());
+    document.getElementById('close-panel')?.addEventListener('click', closePanel);
+    document.getElementById('model-search')?.addEventListener('input', () => fillModels());
+    document.getElementById('show-notices')?.addEventListener('click', async () => {
+      const box = document.getElementById('notices');
+      if (!box) return;
+      box.hidden = false;
+      box.textContent = String(await api.invoke('voice:notices'));
+    });
+  } else if (panelMode === 'history') {
+    panel.innerHTML = `<div class="settings-shell"><h2>History</h2><div class="row"><button type="button" id="clear-history">Clear history</button><button type="button" id="close-panel">Close</button></div><ol id="history-list"></ol></div>`;
+    fillPlainList('history-list', state.history);
+    document.getElementById('clear-history')?.addEventListener('click', () => api.invoke('history:clear'));
+    document.getElementById('close-panel')?.addEventListener('click', closePanel);
+  } else if (panelMode === 'bookmarks') {
+    panel.innerHTML = `<div class="settings-shell"><h2>Bookmarks</h2><button type="button" id="close-panel">Close</button><ol id="bookmark-list"></ol></div>`;
+    fillPlainList('bookmark-list', state.bookmarks);
+    document.getElementById('close-panel')?.addEventListener('click', closePanel);
+  } else if (panelMode === 'downloads') {
+    panel.innerHTML = `<div class="settings-shell"><h2>Downloads</h2><button type="button" id="close-panel">Close</button><ol id="download-list"></ol></div>`;
+    const list = document.getElementById('download-list') as HTMLOListElement;
+    for (const item of state.downloads) {
+      const li = document.createElement('li');
+      const pct = item.total ? Math.round((item.received / item.total) * 100) : 0;
+      li.textContent = `${item.filename} ${item.state} ${pct}%`;
+      list.appendChild(li);
+    }
+    document.getElementById('close-panel')?.addEventListener('click', closePanel);
+  } else if (panelMode === 'jobs') {
+    panel.innerHTML = `<div class="settings-shell"><h2>Job history</h2><button type="button" id="close-panel">Close</button><ol id="job-list"></ol></div>`;
+    const list = document.getElementById('job-list') as HTMLOListElement;
+    for (const job of state.jobs) {
+      const li = document.createElement('li');
+      const cost = job.cost?.known ? `$${Number(job.cost.usd).toFixed(4)}` : 'Cost not available';
+      li.textContent = `${job.prompt} (${job.status}, ${cost})`;
+      list.appendChild(li);
+    }
+    document.getElementById('close-panel')?.addEventListener('click', closePanel);
+  }
+}
+
+function fillPlainList(id: string, items: { title: string; url: string }[]): void {
+  const list = document.getElementById(id) as HTMLOListElement;
+  for (const item of items) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = `${item.title} ${item.url}`;
+    btn.addEventListener('click', () => {
+      void api.invoke('history:open', { url: item.url });
+      closePanel();
+    });
+    li.appendChild(btn);
+    list.appendChild(li);
+  }
+}
+
+async function fillModels(): Promise<void> {
+  const query = (document.getElementById('model-search') as HTMLInputElement | null)?.value || '';
+  try {
+    const chat = await api.invoke('models:chat', { query });
+    const stt = await api.invoke('models:stt', { query: '' });
+    const tts = await api.invoke('models:tts', { query: '' });
+    const latest = await api.invoke('state:get');
+    fillSelect('chat-model', chat, latest.settings.chatModel || state.settings.chatModel);
+    fillSelect('stt-model', [{ id: 'builtin', name: 'Built-in, on this computer' }, ...stt.map((item: any) => ({ ...item, name: `${item.name} (OpenRouter, paid)` }))], latest.settings.sttModel || state.settings.sttModel);
+    fillSelect('tts-model', [{ id: 'builtin', name: 'Built-in British voice, on this computer' }, ...tts.map((item: any) => ({ ...item, name: `${item.name} (OpenRouter, paid)` }))], latest.settings.ttsModel || state.settings.ttsModel);
+    ttsChoices = tts;
+    fillVoices();
+  } catch (error) {
+    const status = document.getElementById('key-status');
+    if (status) status.textContent = error instanceof Error ? error.message : 'Models could not be loaded.';
+  }
+}
+
+function fillVoices(): void {
+  const modelId = (document.getElementById('tts-model') as HTMLSelectElement | null)?.value || '';
+  const voiceField = document.getElementById('tts-voice')?.closest('label') as HTMLElement | null;
+  const builtIn = !modelId || modelId === 'builtin';
+  if (voiceField) voiceField.hidden = builtIn;
+  if (builtIn) return;
+  const chosen = ttsChoices.find((item: any) => item.id === modelId) || ttsChoices[0];
+  fillSelect(
+    'tts-voice',
+    (chosen?.voices || []).map((voice: string) => ({ id: voice, name: voice })),
+    state.settings.ttsVoice,
+  );
+}
+
+function fillSelect(id: string, items: { id: string; name: string; free?: boolean }[], value: string): void {
+  const select = document.getElementById(id) as HTMLSelectElement | null;
+  if (!select) return;
+  select.innerHTML = '';
+  for (const item of items) {
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = item.free ? `${item.name} (Free)` : item.name;
+    select.appendChild(option);
+  }
+  if (value) select.value = value;
+}
+
+function closePanel(): void {
+  panelMode = null;
+  settingsBuilt = false;
+  $('panel').hidden = true;
+  ($('app-menu') as HTMLElement).hidden = true;
+  void api.invoke('ui:panel', { open: false });
+}
+
+function openPanel(mode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs'): void {
+  panelMode = mode;
+  settingsBuilt = false;
+  ($('app-menu') as HTMLElement).hidden = true;
+  renderPanel();
+}
+
+function renderFind(): void {
+  const count = $('find-count');
+  if (!count) return;
+  const matches = Number(state?.findMatches || 0);
+  const active = Number(state?.findActive || 0);
+  count.textContent = matches > 0 ? `${active || 1} of ${matches}` : '0 of 0';
+}
+
+function runFind(forward: boolean): void {
+  void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value, forward });
+}
+
+function setFindOpen(open: boolean): void {
+  ($('find-bar') as HTMLElement).hidden = !open;
+  void api.invoke('ui:find', { open });
+  if (open) ($('find-input') as HTMLInputElement).focus();
+  else void api.invoke('find:query', { query: '' });
+}
+
+function setLevel(level: number): void {
+  for (const id of ['orb', 'hero-orb']) {
+    ($(id) as HTMLElement).style.setProperty('--level', String(level));
+  }
+}
+
+function discardRecording(): void {
+  talkToken += 1;
+  if (recorder && recorder.state !== 'inactive') {
+    try {
+      recorder.stop();
+    } catch {
+      // The recorder may already have stopped.
+    }
+  }
+  recorder = null;
+  chunks = [];
+  media?.getTracks().forEach((track) => track.stop());
+  media = null;
+  cancelAnimationFrame(levelTimer);
+  setLevel(0);
+  if (audioContext) {
+    void audioContext.close();
+    audioContext = null;
+  }
+  analyser = null;
+  void api.invoke('mic:set', { active: false });
+}
+
+async function startTalk(): Promise<void> {
+  const token = talkToken;
+  clearAssistantError();
+  try {
+    media = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    const err = $('assistant-error');
+    err.hidden = false;
+    const name = (error as { name?: string }).name;
+    err.textContent = name === 'NotFoundError' ? 'No microphone was found.' : 'Microphone access was denied.';
+    return;
+  }
+  if (token !== talkToken) {
+    media.getTracks().forEach((track) => track.stop());
+    media = null;
+    return;
+  }
+  await api.invoke('mic:set', { active: true });
+  void api.invoke('voice:prepare');
+  chunks = [];
+  recorder = new MediaRecorder(media);
+  recorder.ondataavailable = (event) => {
+    if (event.data.size) chunks.push(event.data);
+  };
+  recorder.start();
+  if (audioContext) void audioContext.close();
+  audioContext = new AudioContext();
+  const source = audioContext.createMediaStreamSource(media);
+  analyser = audioContext.createAnalyser();
+  source.connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  const tick = () => {
+    if (!analyser) return;
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (const value of data) {
+      const v = (value - 128) / 128;
+      sum += v * v;
+    }
+    const level = Math.min(1, Math.sqrt(sum / data.length) * 4);
+    setLevel(level);
+    levelTimer = window.requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+async function stopTalk(): Promise<void> {
+  if (!recorder) return;
+  const token = talkToken;
+  const active = recorder;
+  const done = new Promise<Blob>((resolve) => {
+    active.onstop = () => resolve(new Blob(chunks, { type: active.mimeType || 'audio/webm' }));
+  });
+  active.stop();
+  media?.getTracks().forEach((track) => track.stop());
+  media = null;
+  cancelAnimationFrame(levelTimer);
+  setLevel(0);
+  if (audioContext) {
+    void audioContext.close();
+    audioContext = null;
+  }
+  analyser = null;
+  await api.invoke('mic:set', { active: false });
+  const blob = await done;
+  recorder = null;
+  if (token !== talkToken) return;
+  const wav = await blobToWav(blob);
+  if (token !== talkToken) return;
+  if (!wav) {
+    const err = $('assistant-error');
+    err.hidden = false;
+    err.textContent = 'The recording could not be read.';
+    return;
+  }
+  const bytes = new Uint8Array(wav);
+  let binary = '';
+  for (const value of bytes) binary += String.fromCharCode(value);
+  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
+  if (token !== talkToken) return;
+  if (!result.ok) {
+    const err = $('assistant-error');
+    err.hidden = false;
+    err.textContent = result.message;
+    return;
+  }
+  clearAssistantError();
+  ($('prompt') as HTMLTextAreaElement).value = result.text;
+  ($('hero-prompt') as HTMLInputElement).value = result.text;
+  await sendPrompt(result.text);
+}
+
+async function blobToWav(blob: Blob): Promise<ArrayBuffer | null> {
+  try {
+    const context = new AudioContext();
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    await context.close();
+    const frames = Math.max(1, Math.round(decoded.duration * 16000));
+    const offline = new OfflineAudioContext(1, frames, 16000);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    const rendered = await offline.startRendering();
+    const samples = rendered.getChannelData(0);
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const write = (offset: number, text: string) => {
+      for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    write(8, 'WAVE');
+    write(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 32000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(44 + i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+    }
+    return buffer;
+  } catch {
+    return null;
+  }
+}
+
+async function sendPrompt(text: string): Promise<void> {
+  const prompt = text.trim();
+  if (!prompt) return;
+  clearAssistantError();
+  const result = await api.invoke('job:start', { prompt });
+  if (!result.ok) {
+    const err = $('assistant-error');
+    err.hidden = false;
+    err.textContent = result.message;
+  }
+}
+
+function bindTalk(button: HTMLElement): void {
+  const press = () => {
+    button.setAttribute('aria-pressed', 'true');
+    void startTalk();
+  };
+  const release = () => {
+    button.setAttribute('aria-pressed', 'false');
+    if (recorder) void stopTalk();
+  };
+  button.addEventListener('mousedown', press);
+  button.addEventListener('mouseup', release);
+  button.addEventListener('mouseleave', () => {
+    if (recorder) release();
+  });
+  button.addEventListener('keydown', (event) => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (!recorder) press();
+    }
+  });
+  button.addEventListener('keyup', (event) => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      release();
+    }
+  });
+}
+
+function bind(): void {
+  $('btn-min').addEventListener('click', () => api.invoke('window:min'));
+  $('btn-max').addEventListener('click', () => api.invoke('window:max'));
+  $('btn-close').addEventListener('click', () => api.invoke('window:close'));
+  $('btn-back').addEventListener('click', () => api.invoke('nav:back'));
+  $('btn-forward').addEventListener('click', () => api.invoke('nav:forward'));
+  $('btn-reload').addEventListener('click', () => api.invoke('nav:reload'));
+  $('btn-stopnav').addEventListener('click', () => api.invoke('nav:stop'));
+  $('btn-bookmark').addEventListener('click', () => api.invoke('bookmark:toggle'));
+  $('btn-find').addEventListener('click', () => setFindOpen(true));
+  $('find-close').addEventListener('click', () => setFindOpen(false));
+  $('find-bar').addEventListener('submit', (event) => {
+    event.preventDefault();
+    runFind(true);
+  });
+  $('find-prev').addEventListener('click', () => runFind(false));
+  ($('find-input') as HTMLInputElement).addEventListener('input', () => {
+    void api.invoke('find:query', { query: ($('find-input') as HTMLInputElement).value, forward: true });
+  });
+  $('btn-zoom-in').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 }));
+  $('btn-zoom-out').addEventListener('click', () => api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 }));
+  $('zoom-label').addEventListener('click', () => api.invoke('zoom:set', { zoom: 1 }));
+  $('btn-menu').addEventListener('click', () => {
+    const menu = $('app-menu') as HTMLElement;
+    menu.hidden = !menu.hidden;
+    void api.invoke('ui:panel', { open: !menu.hidden });
+  });
+  document.querySelectorAll('#app-menu [data-panel]').forEach((button) => {
+    button.addEventListener('click', () => {
+      openPanel(((button as HTMLElement).dataset.panel || 'settings') as 'settings');
+    });
+  });
+  $('address-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void api.invoke('nav:go', { value: ($('address') as HTMLInputElement).value });
+  });
+  $('prompt-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void sendPrompt(($('prompt') as HTMLTextAreaElement).value);
+  });
+  $('hero-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = ($('hero-prompt') as HTMLInputElement).value;
+    ($('prompt') as HTMLTextAreaElement).value = text;
+    void sendPrompt(text);
+  });
+  $('btn-stop').addEventListener('click', () => {
+    discardRecording();
+    void api.invoke('job:stop');
+  });
+  $('btn-accept').addEventListener('click', () => api.invoke('first-use:accept'));
+  bindTalk($('btn-talk'));
+  bindTalk($('hero-talk'));
+  document.querySelectorAll('[data-job]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const kind = (button as HTMLElement).dataset.job || 'research';
+      const prompts: Record<string, string> = {
+        suppliers: 'Compare suppliers for [item]. Read prices and delivery details, then save a CSV.',
+        form: 'Fill in the form on this page with [details]. Do not submit until I approve. Never type passwords, codes or card numbers.',
+        research: 'Collect research from [page addresses] into a CSV spreadsheet.',
+      };
+      const prompt = prompts[kind] || prompts.research;
+      const hero = $('hero-prompt') as HTMLInputElement;
+      ($('prompt') as HTMLTextAreaElement).value = prompt;
+      hero.value = prompt;
+      hero.focus();
+      const start = prompt.indexOf('[');
+      const end = prompt.indexOf(']');
+      if (start >= 0 && end > start) hero.setSelectionRange(start, end + 1);
+    });
+  });
+
+  window.addEventListener('keydown', (event) => {
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (ctrl && event.key.toLowerCase() === 'l') {
+      event.preventDefault();
+      ($('address') as HTMLInputElement).focus();
+    }
+    if (ctrl && event.key.toLowerCase() === 't') {
+      event.preventDefault();
+      void api.invoke('tab:new', {});
+    }
+    if (ctrl && event.key.toLowerCase() === 'w') {
+      event.preventDefault();
+      void api.invoke('tab:close', {});
+    }
+    if (ctrl && event.key.toLowerCase() === 'r') {
+      event.preventDefault();
+      void api.invoke('nav:reload');
+    }
+    if (ctrl && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      setFindOpen(true);
+    }
+    if (ctrl && (event.key === '=' || event.key === '+')) {
+      event.preventDefault();
+      void api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 });
+    }
+    if (ctrl && event.key === '-') {
+      event.preventDefault();
+      void api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 });
+    }
+    if (ctrl && event.key === '0') {
+      event.preventDefault();
+      void api.invoke('zoom:set', { zoom: 1 });
+    }
+    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || recorder)) {
+      discardRecording();
+      void api.invoke('job:stop');
+    }
+    if (ctrl && event.shiftKey && event.key.toLowerCase() === 'm') {
+      event.preventDefault();
+      if (recorder) void stopTalk();
+      else void startTalk();
+    }
+    if (ctrl && event.key.toLowerCase() === 'h') {
+      event.preventDefault();
+      openPanel('history');
+    }
+    if (ctrl && event.key.toLowerCase() === 'j') {
+      event.preventDefault();
+      openPanel('downloads');
+    }
+    if (ctrl && event.shiftKey && event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      openPanel('bookmarks');
+    }
+  });
+  api.onShortcut((payload) => {
+    if (payload.key === 'l') ($('address') as HTMLInputElement).focus();
+    if (payload.key === 't') void api.invoke('tab:new', {});
+    if (payload.key === 'w') void api.invoke('tab:close', {});
+    if (payload.key === 'r') void api.invoke('nav:reload');
+    if (payload.key === 'f') setFindOpen(true);
+    if (payload.key === 'h') openPanel('history');
+    if (payload.key === 'j') openPanel('downloads');
+    if (payload.key === 'm' && payload.shift) {
+      if (recorder) void stopTalk();
+      else void startTalk();
+    }
+    if (payload.key === 'o' && payload.shift) openPanel('bookmarks');
+    if (payload.key === '=' || payload.key === '+') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) + 0.1 });
+    if (payload.key === '-') void api.invoke('zoom:set', { zoom: (state?.zoom || 1) - 0.1 });
+    if (payload.key === '0') void api.invoke('zoom:set', { zoom: 1 });
+  });
+}
+
+api.onState(render);
+api.onAudio((payload) => {
+  playing?.pause();
+  playing = new Audio(`data:${payload.mime};base64,${payload.data}`);
+  void playing.play();
+});
+api.onAudioStop(() => {
+  playing?.pause();
+  playing = null;
+  if (recorder || media) discardRecording();
+});
+bind();
+void api.invoke('state:get').then(render);
+
+window.addEventListener('cordoval-open-settings', () => {
+  openPanel('settings');
+});

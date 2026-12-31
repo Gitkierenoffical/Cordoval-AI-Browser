@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head><meta charset="UTF-8" /><title>Permission fixture</title></head>
+  <body>
+    <h1>Permission fixture</h1>
+    <button id="ask" type="button">Ask for location</button>
+    <script>
+      document.getElementById('ask').addEventListener('click', () => {
+        navigator.geolocation.getCurrentPosition(() => {}, () => {});
+      });
+    </script>
+  </body>
+</html>

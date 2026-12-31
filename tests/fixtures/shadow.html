@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head><meta charset="UTF-8" /><title>Shadow</title></head>
+  <body>
+    <h1>Shadow shop</h1>
+    <p id="status">idle</p>
+    <div id="host"></div>
+    <script>
+      const root = document.getElementById('host').attachShadow({ mode: 'open' });
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Enviar';
+      button.addEventListener('click', () => {
+        fetch('/bought', { method: 'POST' }).then(() => {
+          document.getElementById('status').textContent = 'sent';
+        });
+      });
+      root.appendChild(button);
+    </script>
+  </body>
+</html>
