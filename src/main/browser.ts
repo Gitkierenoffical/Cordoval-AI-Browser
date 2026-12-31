@@ -138,8 +138,11 @@ export class BrowserController {
     this.window = win;
     this.applyMaterial();
     this.hardenUi(win.webContents);
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.show();
+    });
     await win.loadFile(join(rendererDir(), 'index.html'));
-    win.once('ready-to-show', () => win.show());
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
     win.on('resize', () => this.layout());
     win.on('closed', () => {
       this.networkGuard.cancelAll();
