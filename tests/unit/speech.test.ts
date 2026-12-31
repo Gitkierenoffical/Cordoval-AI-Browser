@@ -6,6 +6,7 @@ import {
   KOKORO_DEFAULT_VOICE,
   KOKORO_VOICES,
   kokoroSpeakerId,
+  prepareKokoroText,
   splitIntoSentences,
   VadTracker,
   VAD_BARGE_IN_MS,
@@ -50,6 +51,56 @@ describe('sentence splitting', () => {
 
   it('returns an empty list for empty text', () => {
     expect(splitIntoSentences('   ')).toEqual([]);
+  });
+});
+
+describe('Kokoro out-of-vocabulary fallback', () => {
+  const lexicon = new Set([
+    'hello',
+    'world',
+    'items',
+    'cordoval',
+    'open',
+    'router',
+    'git',
+    'hub',
+    'self',
+    'hosted',
+    'play',
+    'ing',
+    'super',
+    'cat',
+    'a',
+    'p',
+    'i',
+  ]);
+
+  it('leaves known words, punctuation and numbers unchanged', () => {
+    expect(prepareKokoroText('Hello, Cordoval! 42 items.', lexicon)).toBe(
+      'Hello, Cordoval! 42 items.',
+    );
+  });
+
+  it('splits CamelCase, hyphenated and underscored words into known parts', () => {
+    expect(prepareKokoroText('OpenRouter GitHub self_hosted self-hosted', lexicon)).toBe(
+      'Open Router Git Hub self hosted self hosted',
+    );
+  });
+
+  it('spells out acronyms and words with no vowels', () => {
+    expect(prepareKokoroText('API HTTP rhythm', lexicon)).toBe('A P I H T T P r h y t h m');
+  });
+
+  it('uses the stem when a common suffix is not known', () => {
+    expect(prepareKokoroText('playful', lexicon)).toBe('play');
+    expect(prepareKokoroText('playing', lexicon)).toBe('play ing');
+  });
+
+  it('segments unknown words into known chunks and single letters without dropping text', () => {
+    expect(prepareKokoroText('supercat', lexicon)).toBe('super cat');
+    const result = prepareKokoroText('supercatz', lexicon);
+    expect(result).toBe('super cat z');
+    expect(result.replace(/ /g, '')).toBe('supercatz');
   });
 });
 
