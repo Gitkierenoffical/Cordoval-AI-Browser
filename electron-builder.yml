@@ -6,7 +6,11 @@ directories:
 files:
   - dist/**/*
   - package.json
+  - THIRD_PARTY_NOTICES.txt
 asar: true
+extraResources:
+  - from: vendor/voice-pack
+    to: voice
 afterPack: scripts/after-pack.cjs
 win:
   icon: assets/icons/icon.ico

@@ -1,0 +1,45 @@
+Cordoval AI Browser third-party notices
+
+This file lists software and model weights redistributed with the app.
+Cordoval AI Browser itself is MIT licensed.
+
+sherpa-onnx 2.0.4
+Licence: Apache License 2.0
+Source: https://github.com/k2-fsa/sherpa-onnx
+Used as the speech runtime. Version 2.0.4 does not include espeak-ng.
+
+ONNX Runtime
+Licence: MIT
+Source: https://github.com/microsoft/onnxruntime
+Shipped as the library used by sherpa-onnx.
+
+NVIDIA Parakeet TDT 0.6B v2, int8 ONNX export
+Licence: Creative Commons Attribution 4.0
+Source model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+ONNX export: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+Attribution: NVIDIA. The export is redistributed under CC BY 4.0.
+NVIDIA does not endorse this app.
+
+Kokoro 82M English v0.19, int8
+Licence: Apache License 2.0
+Source: https://huggingface.co/hexgrad/Kokoro-82M
+Packaged export: https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+British voice used: bf_emma.
+The espeak-ng-data folder from that archive is not included.
+
+Misaki British English pronunciation dictionaries
+Licence: Apache License 2.0
+Source: https://github.com/hexgrad/misaki
+Commit: fba1236595f2d2bf21d414ba6e57d25256afada3
+Files: gb_gold.json and gb_silver.json
+Used only to build the British lexicon shipped with the app.
+
+English text normalisation rules
+Licence: Apache License 2.0
+Source: https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+File: english-tn/english_tn.fst
+
+Outfit font
+See the font files packaged with the app for their licence.
+
+No GPL components are included. espeak-ng, Piper phonemizer and Llama models are not included.

@@ -1,9 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const voice = spawnSync(process.execPath, [join(root, 'scripts', 'fetch-voice.mjs')], { stdio: 'inherit', cwd: root });
+if (voice.status !== 0) process.exit(voice.status ?? 1);
 const dist = join(root, 'dist');
 
 rmSync(dist, { recursive: true, force: true });

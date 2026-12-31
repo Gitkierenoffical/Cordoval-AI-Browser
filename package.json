@@ -13,7 +13,8 @@
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "vitest run tests/unit",
     "test:e2e": "npm run build && playwright test tests/e2e",
-    "pack:win": "npm run build && electron-builder --win --x64",
+    "pack:win": "npm run build && node scripts/fetch-voice.mjs --win && node scripts/stage-voice.mjs win && electron-builder --win --x64",
+    "pack:linux": "npm run build && node scripts/stage-voice.mjs linux && electron-builder --linux --x64 --dir",
     "smoke:live": "node scripts/live-smoke.mjs"
   },
   "devDependencies": {
