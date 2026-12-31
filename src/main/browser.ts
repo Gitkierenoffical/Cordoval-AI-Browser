@@ -189,15 +189,15 @@ export class BrowserController {
   consumeApprovedNetwork(url: string, method: string): boolean {
     if (!this.approvedNetwork || Date.now() > this.approvedNetwork.until) return false;
     const approved = this.approvedNetwork;
+    if (approved.method !== method.toUpperCase()) return false;
     if (approved.bind === 'next') {
       this.approvedNetwork = null;
       return true;
     }
-    if (approved.method !== method.toUpperCase()) return false;
     try {
       const left = new URL(url);
       const right = new URL(approved.url);
-      if (left.origin === right.origin && left.pathname === right.pathname) {
+      if (left.origin === right.origin && left.pathname === right.pathname && left.search === right.search) {
         this.approvedNetwork = null;
         return true;
       }

@@ -13,7 +13,7 @@ While a job is running, the browser tells page traffic apart like this:
 - A GET or HEAD request is allowed, unless it resolves to a private address the user did not open.
 - A CSP report, or a request to a known analytics or telemetry address, is treated as traffic the page sends by itself and is allowed.
 - Any other non-GET request is allowed when it happens with no recent assistant click, typing or Enter. That covers a busy page that posts in the background while the assistant is only reading.
-- A non-GET request that follows an assistant action is held. If that action was approved, the one matching request is allowed once. The match is the method and destination when the form names them, or the next request when a scripted button does not. Any other state-changing request in that short window asks.
+- A non-GET request that follows an assistant action is held. If that action was approved, the one matching request is allowed once. The match is the method and the full destination, including the query, when the form names them. When a scripted button does not name a destination, the next request with that method is allowed once. Any other state-changing request in that short window asks.
 
 This can miss a few things:
 
