@@ -13,3 +13,173 @@ export function speechMime(format: string): string {
   if (format === 'aac') return 'audio/aac';
   return 'audio/mpeg';
 }
+
+export type KokoroAccent = 'British' | 'American';
+
+export interface KokoroVoice {
+  id: string;
+  name: string;
+  speakerId: number;
+  accent: KokoroAccent;
+}
+
+export const KOKORO_BRITISH_VOICES: KokoroVoice[] = [
+  { id: 'bf_emma', name: 'Emma (British, female)', speakerId: 21, accent: 'British' },
+  { id: 'bf_alice', name: 'Alice (British, female)', speakerId: 20, accent: 'British' },
+  { id: 'bf_isabella', name: 'Isabella (British, female)', speakerId: 22, accent: 'British' },
+  { id: 'bf_lily', name: 'Lily (British, female)', speakerId: 23, accent: 'British' },
+  { id: 'bm_daniel', name: 'Daniel (British, male)', speakerId: 24, accent: 'British' },
+  { id: 'bm_fable', name: 'Fable (British, male)', speakerId: 25, accent: 'British' },
+  { id: 'bm_george', name: 'George (British, male)', speakerId: 26, accent: 'British' },
+  { id: 'bm_lewis', name: 'Lewis (British, male)', speakerId: 27, accent: 'British' },
+];
+
+export const KOKORO_AMERICAN_VOICES: KokoroVoice[] = [
+  { id: 'af_heart', name: 'Heart (American, female)', speakerId: 3, accent: 'American' },
+  { id: 'af_bella', name: 'Bella (American, female)', speakerId: 2, accent: 'American' },
+  { id: 'af_nova', name: 'Nova (American, female)', speakerId: 7, accent: 'American' },
+  { id: 'af_sarah', name: 'Sarah (American, female)', speakerId: 9, accent: 'American' },
+  { id: 'af_sky', name: 'Sky (American, female)', speakerId: 10, accent: 'American' },
+  { id: 'am_adam', name: 'Adam (American, male)', speakerId: 11, accent: 'American' },
+  { id: 'am_eric', name: 'Eric (American, male)', speakerId: 13, accent: 'American' },
+  { id: 'am_liam', name: 'Liam (American, male)', speakerId: 15, accent: 'American' },
+  { id: 'am_michael', name: 'Michael (American, male)', speakerId: 16, accent: 'American' },
+];
+
+export const KOKORO_VOICES: KokoroVoice[] = [...KOKORO_BRITISH_VOICES, ...KOKORO_AMERICAN_VOICES];
+
+export const KOKORO_DEFAULT_VOICE = 'bf_emma';
+export const DEFAULT_KOKORO_VOICE = KOKORO_DEFAULT_VOICE;
+
+export function kokoroVoice(voiceId?: string): KokoroVoice {
+  const found = voiceId ? KOKORO_VOICES.find((voice) => voice.id === voiceId) : undefined;
+  return found ?? KOKORO_VOICES.find((voice) => voice.id === KOKORO_DEFAULT_VOICE) ?? KOKORO_VOICES[0];
+}
+
+export function kokoroSpeakerId(voiceId?: string): number {
+  return kokoroVoice(voiceId).speakerId;
+}
+
+const ABBREVIATIONS = new Set([
+  'dr',
+  'mr',
+  'mrs',
+  'ms',
+  'st',
+  'etc',
+  'e.g',
+  'i.e',
+  'prof',
+  'sr',
+  'jr',
+  'vs',
+  'no',
+  'fig',
+  'mt',
+  'ft',
+  'inc',
+  'ltd',
+  'co',
+  'corp',
+  'dept',
+  'est',
+  'approx',
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'sept',
+  'oct',
+  'nov',
+  'dec',
+  'a.m',
+  'p.m',
+  'u.k',
+  'u.s',
+  'u.s.a',
+]);
+
+export function cleanMarkdownForSpeech(text: string): string {
+  let value = String(text ?? '').replace(/\r\n?/g, '\n');
+  value = value.replace(/```[\s\S]*?```/g, ' ');
+  value = value.replace(/~~~[\s\S]*?~~~/g, ' ');
+  value = value.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  value = value.replace(/!\[[^\]]*\]\[[^\]]*\]/g, ' ');
+  value = value.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  value = value.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1');
+  value = value.replace(/<https?:\/\/[^>]+>/gi, ' ');
+  value = value.replace(/<\/?[a-z][^>]*>/gi, ' ');
+  value = value.replace(/`([^`\n]*)`/g, '$1');
+  value = value.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  value = value.replace(/^\s{0,3}>\s?/gm, '');
+  value = value.replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '');
+  value = value.replace(/^\s*([-*_]\s*){3,}$/gm, ' ');
+  value = value.replace(/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/gm, ' ');
+  value = value.replace(/\|/g, ' ');
+  value = value.replace(/(\*\*|__)(.*?)\1/g, '$2');
+  value = value.replace(/~~(.*?)~~/g, '$1');
+  value = value.replace(/(?<!\w)(\*|_)([^\n]+?)\1(?!\w)/g, '$2');
+  value = value.replace(/\\([\\`*_{}\[\]()#+\-.!|>])/g, '$1');
+  value = value.replace(/[ \t\f\v]+/g, ' ');
+  value = value.replace(/\s*\n\s*/g, ' ');
+  return value.trim();
+}
+
+function isDecimalPoint(text: string, index: number): boolean {
+  const before = text[index - 1];
+  const after = text[index + 1];
+  return Boolean(before && after && /\d/.test(before) && /\d/.test(after));
+}
+
+function isAbbreviation(text: string, index: number): boolean {
+  let start = index - 1;
+  while (start >= 0 && /[A-Za-z.]/.test(text[start])) start -= 1;
+  const token = text.slice(start + 1, index);
+  if (!token) return false;
+  if (token.length === 1 && /[A-Za-z]/.test(token)) return true;
+  const lower = token.toLowerCase();
+  if (ABBREVIATIONS.has(lower)) return true;
+  if (token.includes('.')) {
+    const parts = token.split('.').filter(Boolean);
+    if (parts.length > 1 && parts.every((part) => part.length === 1)) return true;
+  }
+  return false;
+}
+
+export function splitIntoSentences(text: string): string[] {
+  const clean = cleanMarkdownForSpeech(text);
+  if (!clean) return [];
+  const out: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < clean.length) {
+    const ch = clean[i];
+    if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
+      let end = i + 1;
+      while (end < clean.length && /[.!?…]/.test(clean[end])) end += 1;
+      while (end < clean.length && /["'”’)\]]/.test(clean[end])) end += 1;
+      if (ch === '.' && end === i + 1) {
+        if (isDecimalPoint(clean, i) || isAbbreviation(clean, i)) {
+          i = end;
+          continue;
+        }
+      }
+      if (end >= clean.length || /\s/.test(clean[end])) {
+        const sentence = clean.slice(start, end).trim();
+        if (sentence) out.push(sentence);
+        while (end < clean.length && /\s/.test(clean[end])) end += 1;
+        start = end;
+        i = end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  const tail = clean.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}

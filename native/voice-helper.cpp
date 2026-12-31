@@ -105,20 +105,22 @@ bool LoadModels() {
   if (!g_tts) {
     SherpaOnnxOfflineTtsConfig config;
     std::memset(&config, 0, sizeof(config));
-    std::string model = Join(g_root, "kokoro/model.int8.onnx");
-    std::string voices = Join(g_root, "kokoro/voices.bin");
-    std::string tokens = Join(g_root, "kokoro/tokens.txt");
-    std::string lexicon = Join(g_root, "lexicon-en-gb.txt");
+    std::string kokoroDir = Join(g_root, "kokoro");
+    std::string model = Join(kokoroDir, "model.onnx");
+    std::string voices = Join(kokoroDir, "voices.bin");
+    std::string tokens = Join(kokoroDir, "tokens.txt");
+    std::string lexicon = Join(kokoroDir, "lexicon-gb-en.txt") + "," + Join(kokoroDir, "lexicon-us-en.txt");
     std::string fst = Join(g_root, "english_tn.fst");
     config.model.kokoro.model = model.c_str();
     config.model.kokoro.voices = voices.c_str();
     config.model.kokoro.tokens = tokens.c_str();
+    config.model.kokoro.data_dir = "";
     config.model.kokoro.lexicon = lexicon.c_str();
     config.model.kokoro.length_scale = 1.0f;
     config.model.num_threads = 2;
     config.model.provider = "cpu";
     config.rule_fsts = fst.c_str();
-    config.max_num_sentences = 2;
+    config.max_num_sentences = 1;
     g_tts = SherpaOnnxCreateOfflineTts(&config);
     if (!g_tts) return false;
   }
@@ -141,8 +143,8 @@ std::string Transcribe(const std::string &pcm) {
   return text;
 }
 
-std::string Speak(const std::string &text) {
-  const SherpaOnnxGeneratedAudio *audio = SherpaOnnxOfflineTtsGenerate(g_tts, text.c_str(), 7, 1.0f);
+std::string Speak(const std::string &text, int32_t speaker_id, float speed) {
+  const SherpaOnnxGeneratedAudio *audio = SherpaOnnxOfflineTtsGenerate(g_tts, text.c_str(), speaker_id, speed);
   if (!audio) return "";
   std::string wav;
   wav.resize(44 + size_t(audio->n) * 2);
@@ -217,7 +219,34 @@ int main(int argc, char **argv) {
         std::cout << "{\"ok\":false,\"error\":\"load\"}" << std::endl;
         continue;
       }
-      std::string wav = Speak(B64Decode(line.substr(2)));
+      std::string rest = line.substr(2);
+      int32_t speaker_id = 21;
+      float speed = 1.0f;
+      std::string payload = rest;
+      size_t first = rest.find(' ');
+      if (first != std::string::npos) {
+        size_t second = rest.find(' ', first + 1);
+        if (second != std::string::npos) {
+          std::string speakerText = rest.substr(0, first);
+          std::string speedText = rest.substr(first + 1, second - first - 1);
+          char *speakerEnd = nullptr;
+          char *speedEnd = nullptr;
+          long parsedSpeaker = std::strtol(speakerText.c_str(), &speakerEnd, 10);
+          float parsedSpeed = std::strtof(speedText.c_str(), &speedEnd);
+          if (!speakerText.empty() && speakerEnd && *speakerEnd == '\0' && !speedText.empty() &&
+              speedEnd && *speedEnd == '\0') {
+            speaker_id = static_cast<int32_t>(parsedSpeaker);
+            speed = parsedSpeed;
+            payload = rest.substr(second + 1);
+          }
+        }
+      }
+      if (speaker_id < 0) speaker_id = 0;
+      if (speaker_id > 53) speaker_id = 53;
+      if (!(speed == speed)) speed = 1.0f;
+      if (speed < 0.5f) speed = 0.5f;
+      if (speed > 2.0f) speed = 2.0f;
+      std::string wav = Speak(B64Decode(payload), speaker_id, speed);
       if (wav.empty()) std::cout << "{\"ok\":false,\"error\":\"speak\"}" << std::endl;
       else std::cout << "{\"ok\":true,\"wav\":\"" << B64Encode(wav) << "\"}" << std::endl;
       continue;

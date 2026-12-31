@@ -1,7 +1,15 @@
+import {
+  KOKORO_AMERICAN_VOICES,
+  KOKORO_BRITISH_VOICES,
+  KOKORO_DEFAULT_VOICE,
+  KOKORO_VOICES,
+  type KokoroVoice,
+} from '../shared/logic/speech';
+
 interface CordovalApi {
   invoke: (channel: string, payload?: unknown) => Promise<any>;
   onState: (handler: (state: any) => void) => void;
-  onAudio: (handler: (payload: { mime: string; data: string }) => void) => void;
+  onAudio: (handler: (payload: { mime: string; data: string; sessionId?: string }) => void) => void;
   onAudioStop: (handler: () => void) => void;
   onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => void;
 }
@@ -19,6 +27,9 @@ let levelTimer = 0;
 let panelMode: 'settings' | 'history' | 'bookmarks' | 'downloads' | 'jobs' | null = null;
 let settingsBuilt = false;
 let playing: HTMLAudioElement | null = null;
+let audioSession: string | null = null;
+let audioQueue: { mime: string; data: string }[] = [];
+let audioBusy = false;
 let ttsChoices: any[] = [];
 let talkToken = 0;
 
@@ -225,6 +236,7 @@ function renderPanel(): void {
   void api.invoke('ui:panel', { open: true });
   if (panelMode === 'settings') {
     settingsBuilt = true;
+    const speed = Math.min(1.5, Math.max(0.7, Number(state.settings.ttsSpeed) || 1.0));
     panel.innerHTML = `
       <div class="settings-shell">
         <h2>Settings</h2>
@@ -258,6 +270,16 @@ function renderPanel(): void {
           <label class="field" for="tts-voice">Voice
             <select id="tts-voice"></select>
           </label>
+          <label class="field" for="tts-speed">Voice speed
+            <span class="speed-row">
+              <input id="tts-speed" type="range" min="0.7" max="1.5" step="0.05" value="${speed}" aria-describedby="tts-speed-label" />
+              <span id="tts-speed-label" class="speed-label">${speed.toFixed(2)}x</span>
+            </span>
+          </label>
+          <div class="row preview-row">
+            <button type="button" id="preview-voice">Preview voice</button>
+            <span id="preview-status" class="note" aria-live="polite"></span>
+          </div>
           <div class="switch-row">
             <span id="spoken-label">Spoken replies</span>
             <label class="switch">
@@ -300,6 +322,7 @@ function renderPanel(): void {
       </div>
     `;
     (document.getElementById('appearance') as HTMLSelectElement).value = state.settings.appearance;
+    fillVoices();
     void fillModels();
     document.getElementById('save-key')?.addEventListener('click', async () => {
       const key = (document.getElementById('key') as HTMLInputElement).value;
@@ -319,6 +342,7 @@ function renderPanel(): void {
         sttModel: (document.getElementById('stt-model') as HTMLSelectElement).value,
         ttsModel: (document.getElementById('tts-model') as HTMLSelectElement).value,
         ttsVoice: (document.getElementById('tts-voice') as HTMLSelectElement).value,
+        ttsSpeed: Number((document.getElementById('tts-speed') as HTMLInputElement).value),
         spendingLimitUsd: Number((document.getElementById('spend') as HTMLInputElement).value),
         stepLimit: Number((document.getElementById('steps-limit') as HTMLInputElement).value),
         appearance: (document.getElementById('appearance') as HTMLSelectElement).value,
@@ -332,6 +356,21 @@ function renderPanel(): void {
       if (status) status.textContent = String(message || '');
     });
     document.getElementById('tts-model')?.addEventListener('change', () => fillVoices());
+    document.getElementById('tts-speed')?.addEventListener('input', () => {
+      const slider = document.getElementById('tts-speed') as HTMLInputElement;
+      const label = document.getElementById('tts-speed-label');
+      if (label) label.textContent = `${Number(slider.value).toFixed(2)}x`;
+    });
+    document.getElementById('preview-voice')?.addEventListener('click', async () => {
+      const status = document.getElementById('preview-status');
+      const model = (document.getElementById('tts-model') as HTMLSelectElement | null)?.value || 'builtin';
+      const voice = (document.getElementById('tts-voice') as HTMLSelectElement | null)?.value || KOKORO_DEFAULT_VOICE;
+      const speed = Number((document.getElementById('tts-speed') as HTMLInputElement | null)?.value || 1);
+      if (status) status.textContent = 'Playing preview...';
+      const result = await api.invoke('voice:preview', { model, voice, speed });
+      if (!status) return;
+      status.textContent = result?.ok ? '' : result?.message || 'The preview could not be made.';
+    });
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
     document.getElementById('model-search')?.addEventListener('input', () => fillModels());
     document.getElementById('show-notices')?.addEventListener('click', async () => {
@@ -408,15 +447,44 @@ async function fillModels(): Promise<void> {
 
 function fillVoices(): void {
   const modelId = (document.getElementById('tts-model') as HTMLSelectElement | null)?.value || '';
-  const voiceField = document.getElementById('tts-voice')?.closest('label') as HTMLElement | null;
+  const select = document.getElementById('tts-voice') as HTMLSelectElement | null;
+  if (!select) return;
+  const previous = select.value;
   const builtIn = !modelId || modelId === 'builtin';
-  if (voiceField) voiceField.hidden = builtIn;
-  if (builtIn) return;
+  if (builtIn) {
+    select.innerHTML = '';
+    const addGroup = (label: string, voices: KokoroVoice[]) => {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const voice of voices) {
+        const option = document.createElement('option');
+        option.value = voice.id;
+        option.textContent = voice.name;
+        group.appendChild(option);
+      }
+      select.appendChild(group);
+    };
+    addGroup('British English', KOKORO_BRITISH_VOICES);
+    addGroup('American English', KOKORO_AMERICAN_VOICES);
+    const preferred = KOKORO_VOICES.some((voice) => voice.id === previous)
+      ? previous
+      : KOKORO_VOICES.some((voice) => voice.id === state.settings.ttsVoice)
+        ? state.settings.ttsVoice
+        : KOKORO_DEFAULT_VOICE;
+    select.value = preferred;
+    return;
+  }
   const chosen = ttsChoices.find((item: any) => item.id === modelId) || ttsChoices[0];
+  const voices: string[] = chosen?.voices || [];
+  const preferred = voices.includes(previous)
+    ? previous
+    : voices.includes(state.settings.ttsVoice)
+      ? state.settings.ttsVoice
+      : voices[0] || '';
   fillSelect(
     'tts-voice',
-    (chosen?.voices || []).map((voice: string) => ({ id: voice, name: voice })),
-    state.settings.ttsVoice,
+    voices.map((voice: string) => ({ id: voice, name: voice })),
+    preferred,
   );
 }
 
@@ -816,15 +884,55 @@ function bind(): void {
   });
 }
 
+function stopAudioPlayback(): void {
+  if (playing) {
+    playing.pause();
+    playing = null;
+  }
+  audioQueue = [];
+  audioBusy = false;
+  audioSession = null;
+}
+
+function playNextAudio(): void {
+  const next = audioQueue.shift();
+  if (!next) {
+    audioBusy = false;
+    playing = null;
+    return;
+  }
+  audioBusy = true;
+  const audio = new Audio(`data:${next.mime};base64,${next.data}`);
+  playing = audio;
+  const advance = () => {
+    if (playing !== audio) return;
+    playing = null;
+    playNextAudio();
+  };
+  audio.onended = advance;
+  audio.onerror = advance;
+  void audio.play().catch(advance);
+}
+
+function enqueueAudio(payload: { mime: string; data: string; sessionId?: string }): void {
+  const session = payload.sessionId || '';
+  if (session !== audioSession) {
+    if (playing) {
+      playing.pause();
+      playing = null;
+    }
+    audioQueue = [];
+    audioBusy = false;
+    audioSession = session;
+  }
+  audioQueue.push({ mime: payload.mime, data: payload.data });
+  if (!audioBusy) playNextAudio();
+}
+
 api.onState(render);
-api.onAudio((payload) => {
-  playing?.pause();
-  playing = new Audio(`data:${payload.mime};base64,${payload.data}`);
-  void playing.play();
-});
+api.onAudio(enqueueAudio);
 api.onAudioStop(() => {
-  playing?.pause();
-  playing = null;
+  stopAudioPlayback();
   if (recorder || media) discardRecording();
 });
 bind();

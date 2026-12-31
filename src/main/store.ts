@@ -47,6 +47,9 @@ export function loadStore(): void {
   }
   if (!state.settings.sttModel || state.settings.sttModel === 'openai/whisper-1') state.settings.sttModel = 'builtin';
   if (!state.settings.ttsModel) state.settings.ttsModel = 'builtin';
+  if (!state.settings.ttsVoice) state.settings.ttsVoice = DEFAULT_SETTINGS.ttsVoice;
+  if (!Number.isFinite(state.settings.ttsSpeed)) state.settings.ttsSpeed = DEFAULT_SETTINGS.ttsSpeed;
+  state.settings.ttsSpeed = Math.min(1.5, Math.max(0.7, state.settings.ttsSpeed));
   state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
   state.history = readJson<HistoryEntry[]>('history.json', []);
   state.jobs = readJson<JobRecord[]>('jobs.json', []);

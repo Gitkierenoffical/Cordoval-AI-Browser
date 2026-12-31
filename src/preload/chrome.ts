@@ -28,6 +28,7 @@ const CHANNELS = new Set([
   'job:stop',
   'voice:transcribe',
   'voice:prepare',
+  'voice:preview',
   'voice:notices',
   'mic:set',
   'backup:save',
@@ -51,7 +52,7 @@ contextBridge.exposeInMainWorld('cordoval', {
     ipcRenderer.on('state:update', listener);
     return () => ipcRenderer.removeListener('state:update', listener);
   },
-  onAudio: (handler: (payload: { mime: string; data: string }) => void) => {
+  onAudio: (handler: (payload: { mime: string; data: string; sessionId?: string }) => void) => {
     const listener = (_event: unknown, payload: { mime: string; data: string }) => handler(payload);
     ipcRenderer.on('audio:play', listener);
     return () => ipcRenderer.removeListener('audio:play', listener);

@@ -22,24 +22,14 @@ const pins = {
     file: 'parakeet.tar.bz2',
   },
   kokoro: {
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2',
-    sha256: 'c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd',
-    file: 'kokoro-int8.tar.bz2',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2',
+    sha256: '554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c',
+    file: 'kokoro-multi-lang-v1_0.tar.bz2',
   },
   englishTn: {
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/english-tn.tar.bz2',
     sha256: 'd8155f6f4ce83840b740061691594beff9d2d6513e254c727022152457b8d3d0',
     file: 'english-tn.tar.bz2',
-  },
-  gbGold: {
-    url: 'https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/gb_gold.json',
-    sha256: '29e62f4b60261c88f7f3c2c7811ca3825978948090b72d2b27d565b729282f71',
-    file: 'gb_gold.json',
-  },
-  gbSilver: {
-    url: 'https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/gb_silver.json',
-    sha256: '48131e2d92ccc41655f4543e87e0f938e71463eb5a54be7f0693bb712ebb6bce',
-    file: 'gb_silver.json',
   },
   linux: {
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2',
@@ -75,40 +65,6 @@ function extract(archive, dest) {
   mkdirSync(dest, { recursive: true });
   const result = spawnSync('tar', ['-xf', archive, '-C', dest], { stdio: 'inherit' });
   if (result.status !== 0) throw new Error(`Could not extract ${archive}`);
-}
-
-function phones(value, tokens) {
-  const mapped = String(value).replaceAll('ᵊ', 'ə');
-  const out = [];
-  for (const ch of mapped) {
-    if (ch === 'ˈ' || ch === 'ˌ' || tokens.has(ch)) out.push(ch);
-    else return '';
-  }
-  return out.join(' ');
-}
-
-function buildLexicon(tokensPath, goldPath, silverPath, dest) {
-  const tokens = new Set(
-    readFileSync(tokensPath, 'utf8')
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => line.split(/\s+/)[0]),
-  );
-  const lex = new Map();
-  for (const path of [silverPath, goldPath]) {
-    const data = JSON.parse(readFileSync(path, 'utf8'));
-    for (const [word, raw] of Object.entries(data)) {
-      let value = raw;
-      if (value && typeof value === 'object') value = value.DEFAULT || Object.values(value).find((item) => typeof item === 'string');
-      if (typeof value !== 'string') continue;
-      const key = word.toLowerCase();
-      if (!/^[a-z]+(?:'[a-z]+)?$/.test(key)) continue;
-      const phonemes = phones(value, tokens);
-      if (phonemes) lex.set(key, phonemes);
-    }
-  }
-  const lines = [...lex.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([word, phonemes]) => `${word} || ${phonemes}`);
-  writeFileSync(dest, `${lines.join('\n')}\n`);
 }
 
 function copyRuntime(platform, unpacked) {
@@ -169,9 +125,6 @@ mkdirSync(vendor, { recursive: true });
 const parakeetArchive = await download(pins.parakeet);
 const kokoroArchive = await download(pins.kokoro);
 const tnArchive = await download(pins.englishTn);
-const gold = await download(pins.gbGold);
-const silver = await download(pins.gbSilver);
-
 const unpack = join(cache, 'unpack');
 rmSync(unpack, { recursive: true, force: true });
 extract(parakeetArchive, unpack);
@@ -186,12 +139,11 @@ const parakeetSrc = join(unpack, 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8');
 for (const name of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.weights', 'tokens.txt', 'ort.config']) {
   cpSync(join(parakeetSrc, name), join(sharedModels, 'parakeet', name));
 }
-const kokoroSrc = join(unpack, 'kokoro-int8-en-v0_19');
-for (const name of ['model.int8.onnx', 'voices.bin', 'tokens.txt', 'LICENSE']) {
+const kokoroSrc = join(unpack, 'kokoro-multi-lang-v1_0');
+for (const name of ['model.onnx', 'voices.bin', 'tokens.txt', 'LICENSE', 'lexicon-gb-en.txt', 'lexicon-us-en.txt']) {
   cpSync(join(kokoroSrc, name), join(sharedModels, 'kokoro', name));
 }
 cpSync(join(unpack, 'english-tn', 'english_tn.fst'), join(sharedModels, 'english_tn.fst'));
-buildLexicon(join(sharedModels, 'kokoro', 'tokens.txt'), gold, silver, join(sharedModels, 'lexicon-en-gb.txt'));
 
 for (const platform of platforms) {
   const pin = platform === 'win' ? pins.win : pins.linux;

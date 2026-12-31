@@ -874,10 +874,20 @@ export class BrowserController {
   }
 
   lastSpokenBytes = 0;
+  private audioEpoch = 0;
 
-  playAudio(audio: Buffer, mime: string): void {
+  newAudioSession(): string {
+    this.audioEpoch += 1;
+    return `speech-${this.audioEpoch}`;
+  }
+
+  playAudio(audio: Buffer, mime: string, sessionId = ''): void {
     this.lastSpokenBytes = audio.length;
-    this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64') });
+    this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64'), sessionId });
+  }
+
+  stopAudio(): void {
+    this.window?.webContents.send('audio:stop');
   }
 
   publish(): void {

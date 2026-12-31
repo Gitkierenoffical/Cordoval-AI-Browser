@@ -2,8 +2,19 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
+import { kokoroSpeakerId } from '../shared/logic/speech';
 
 const IDLE_MS = 2 * 60 * 1000;
+
+export interface SpeakOptions {
+  voice?: string;
+  speed?: number;
+}
+
+function clampSpeed(speed: number | undefined): number {
+  if (typeof speed !== 'number' || !Number.isFinite(speed)) return 1.0;
+  return Math.min(2.0, Math.max(0.5, speed));
+}
 
 export interface LocalSpeech {
   ok: boolean;
@@ -24,7 +35,7 @@ function helperPath(root: string): string {
 
 export function voiceFilesPresent(): boolean {
   const root = voiceRoot();
-  return existsSync(helperPath(root)) && existsSync(join(root, 'parakeet', 'encoder.int8.onnx')) && existsSync(join(root, 'kokoro', 'model.int8.onnx'));
+  return existsSync(helperPath(root)) && existsSync(join(root, 'parakeet', 'encoder.int8.onnx')) && existsSync(join(root, 'kokoro', 'model.onnx'));
 }
 
 class VoiceEngine {
@@ -52,11 +63,15 @@ class VoiceEngine {
     });
   }
 
-  speak(text: string): Promise<LocalSpeech> {
+  speak(text: string, opts: SpeakOptions = {}): Promise<LocalSpeech> {
     return this.enqueue(async () => {
       const loaded = await this.ensure();
       if (!loaded) return { ok: false, message: 'The built-in voice could not be started.' };
-      const reply = await this.send(`S ${Buffer.from(text, 'utf8').toString('base64')}`);
+      const speakerId = kokoroSpeakerId(opts.voice);
+      const speed = clampSpeed(opts.speed);
+      const reply = await this.send(
+        `S ${speakerId} ${speed} ${Buffer.from(text, 'utf8').toString('base64')}`,
+      );
       if (!reply?.ok || !reply.wav) return { ok: false, message: 'The spoken reply could not be made.' };
       return { ok: true, wav: Buffer.from(String(reply.wav), 'base64') };
     });

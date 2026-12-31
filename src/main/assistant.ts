@@ -12,6 +12,7 @@ import {
 import { addCost, emptyCost, wouldExceedLimit } from '../shared/logic/cost';
 import { toCsv } from '../shared/logic/csv';
 import { validControlId } from '../shared/logic/ids';
+import { cleanMarkdownForSpeech, splitIntoSentences } from '../shared/logic/speech';
 import { assistantMayOpen } from '../shared/logic/urls';
 import type { AssistantState, CostRecord, JobRecord } from '../shared/types';
 import {
@@ -163,6 +164,7 @@ export class AssistantController {
   private abort: AbortController | null = null;
   private busy = false;
   private stopped = false;
+  private speechToken = 0;
   state: AssistantState = 'idle';
   currentJob: JobRecord | null = null;
   pendingApproval: {
@@ -187,9 +189,15 @@ export class AssistantController {
     this.browser.publish();
   }
 
+  cancelSpeech(): void {
+    this.speechToken += 1;
+    this.browser.stopAudio();
+  }
+
   stop(): void {
     this.stopped = true;
     this.abort?.abort();
+    this.cancelSpeech();
     if (this.pendingApproval) {
       this.pendingApproval.resolve(false);
       this.pendingApproval = null;
@@ -360,19 +368,36 @@ export class AssistantController {
   private async maybeSpeak(text: string): Promise<void> {
     const settings = getSettings();
     if (!settings.spokenReplies || this.stopped) return;
+    const sentences = splitIntoSentences(cleanMarkdownForSpeech(text));
+    if (!sentences.length) return;
+    this.cancelSpeech();
+    const token = this.speechToken;
+    const sessionId = this.browser.newAudioSession();
+    const stillCurrent = () => !this.stopped && token === this.speechToken;
     if (!settings.ttsModel || settings.ttsModel === 'builtin') {
       try {
         const { voiceEngine } = await import('./voice');
-        const spoken = await voiceEngine.speak(text.slice(0, 500));
-        if (spoken.ok && spoken.wav) this.browser.playAudio(spoken.wav, 'audio/wav');
-        else this.addStep('The spoken reply could not be played.');
+        for (const sentence of sentences) {
+          if (!stillCurrent()) return;
+          const spoken = await voiceEngine.speak(sentence, {
+            voice: settings.ttsVoice,
+            speed: settings.ttsSpeed,
+          });
+          if (!stillCurrent()) return;
+          if (!spoken.ok || !spoken.wav) {
+            this.addStep('The spoken reply could not be played.');
+            return;
+          }
+          this.browser.playAudio(spoken.wav, 'audio/wav', sessionId);
+        }
       } catch {
-        this.addStep('The spoken reply could not be played.');
+        if (stillCurrent()) this.addStep('The spoken reply could not be played.');
       }
       return;
     }
     try {
       const models = await listTtsModels('', this.abort?.signal);
+      if (!stillCurrent()) return;
       const chosen = models.find((item) => item.id === settings.ttsModel);
       if (!chosen) {
         this.addStep('The spoken reply model is not available.');
@@ -380,11 +405,21 @@ export class AssistantController {
       }
       const format = chooseSpeechFormat(chosen.formats);
       const voice = settings.ttsVoice && chosen.voices.includes(settings.ttsVoice) ? settings.ttsVoice : chosen.voices[0] || '';
-      const result = await speak(chosen.id, text.slice(0, 500), voice, this.abort?.signal ?? new AbortController().signal, format);
-      if (this.currentJob) this.currentJob.cost = addCost(this.currentJob.cost, result.cost);
-      this.browser.playAudio(result.audio, result.mime);
+      for (const sentence of sentences) {
+        if (!stillCurrent()) return;
+        const result = await speak(
+          chosen.id,
+          sentence,
+          voice,
+          this.abort?.signal ?? new AbortController().signal,
+          format,
+        );
+        if (this.currentJob) this.currentJob.cost = addCost(this.currentJob.cost, result.cost);
+        if (!stillCurrent()) return;
+        this.browser.playAudio(result.audio, result.mime, sessionId);
+      }
     } catch {
-      this.addStep('The spoken reply could not be played.');
+      if (stillCurrent()) this.addStep('The spoken reply could not be played.');
     }
   }
 
@@ -740,6 +775,7 @@ export class AssistantController {
   private endRefusedJob(): void {
     this.stopped = true;
     this.abort?.abort();
+    this.cancelSpeech();
     if (this.currentJob && this.currentJob.status === 'running') {
       this.currentJob.status = 'stopped';
       this.currentJob.finishedAt = Date.now();

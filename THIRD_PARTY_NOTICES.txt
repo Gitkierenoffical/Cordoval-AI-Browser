@@ -20,19 +20,14 @@ ONNX export: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
 Attribution: NVIDIA. The export is redistributed under CC BY 4.0.
 NVIDIA does not endorse this app.
 
-Kokoro 82M English v0.19, int8
+Kokoro 82M multi-language v1.0, full precision
 Licence: Apache License 2.0
 Source: https://huggingface.co/hexgrad/Kokoro-82M
 Packaged export: https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
-British voice used: bf_emma.
-The espeak-ng-data folder from that archive is not included.
-
-Misaki British English pronunciation dictionaries
-Licence: Apache License 2.0
-Source: https://github.com/hexgrad/misaki
-Commit: fba1236595f2d2bf21d414ba6e57d25256afada3
-Files: gb_gold.json and gb_silver.json
-Used only to build the British lexicon shipped with the app.
+Model file: model.onnx at full precision.
+Curated British and American English voices are included, with bf_emma as the default.
+Lexicons shipped from the archive: lexicon-gb-en.txt and lexicon-us-en.txt.
+The espeak-ng-data folder, dictionary folders and Chinese language files from that archive are not included.
 
 English text normalisation rules
 Licence: Apache License 2.0

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BrowserController, installAppMenu } from './browser';
 import { clearKey, saveKey } from './keystore';
-import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, OpenRouterError } from './openrouter';
+import { chooseSpeechFormat } from '../shared/logic/speech';
+import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, speak as openRouterSpeak, OpenRouterError } from './openrouter';
 import { builtinVoice, pcmFromWav, speechStats, voiceEngine } from './voice';
 import { assetsDir, isTestMode, userDataDir } from './paths';
 import { getSettings, loadStore, updateSettings } from './store';
@@ -187,6 +188,44 @@ function registerIpc(): void {
       return readFileSync(file, 'utf8');
     } catch {
       return 'Third-party notices are not available in this build.';
+    }
+  }, true);
+
+  handle('voice:preview', async (_e, payload) => {
+    const settings = getSettings();
+    const text = 'Hello. This is a preview of the selected voice.';
+    const model = String(payload?.model || settings.ttsModel || 'builtin');
+    const voice = String(payload?.voice || settings.ttsVoice || '');
+    const requestedSpeed = Number(payload?.speed ?? settings.ttsSpeed ?? 1.0);
+    const speed = Number.isFinite(requestedSpeed) ? Math.min(1.5, Math.max(0.7, requestedSpeed)) : 1.0;
+    browser.assistant.cancelSpeech();
+    if (builtinVoice(model)) {
+      try {
+        const result = await voiceEngine.speak(text, { voice, speed });
+        if (!result.ok || !result.wav) {
+          return { ok: false, message: result.message || 'The preview could not be made.' };
+        }
+        browser.playAudio(result.wav, 'audio/wav', browser.newAudioSession());
+        return { ok: true };
+      } catch {
+        return { ok: false, message: 'The preview could not be made.' };
+      }
+    }
+    try {
+      const models = await listTtsModels('');
+      const chosen = models.find((item) => item.id === model);
+      if (!chosen) return { ok: false, message: 'The spoken reply model is not available.' };
+      const format = chooseSpeechFormat(chosen.formats);
+      const chosenVoice = voice && chosen.voices.includes(voice) ? voice : chosen.voices[0] || '';
+      const result = await openRouterSpeak(chosen.id, text, chosenVoice, new AbortController().signal, format);
+      browser.assistant.addExternalCost(result.cost);
+      browser.playAudio(result.audio, result.mime, browser.newAudioSession());
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof OpenRouterError ? error.message : 'The preview could not be made.',
+      };
     }
   }, true);
 

@@ -84,6 +84,7 @@ export interface Settings {
   sttModel: string;
   ttsModel: string;
   ttsVoice: string;
+  ttsSpeed: number;
   spendingLimitUsd: number;
   stepLimit: number;
   searchEngine: 'duckduckgo' | 'bing';
@@ -157,7 +158,8 @@ export const DEFAULT_SETTINGS: Settings = {
   chatModel: '',
   sttModel: 'builtin',
   ttsModel: 'builtin',
-  ttsVoice: '',
+  ttsVoice: 'bf_emma',
+  ttsSpeed: 1.0,
   spendingLimitUsd: 1,
   stepLimit: 25,
   searchEngine: 'duckduckgo',
