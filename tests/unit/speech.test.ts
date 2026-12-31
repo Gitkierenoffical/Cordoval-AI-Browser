@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AudioPreRollBuffer,
   cleanMarkdownForSpeech,
+  encodePcmToWav,
   KOKORO_AMERICAN_VOICES,
   KOKORO_BRITISH_VOICES,
   KOKORO_DEFAULT_VOICE,
@@ -218,5 +220,110 @@ describe('Kokoro v1.0 voices', () => {
     expect(kokoroSpeakerId('am_liam')).toBe(15);
     expect(kokoroSpeakerId()).toBe(21);
     expect(kokoroSpeakerId('missing')).toBe(21);
+  });
+});
+
+
+function readWavInfo(buffer: ArrayBuffer) {
+  const view = new DataView(buffer);
+  const text = (offset: number, length: number) => {
+    let value = '';
+    for (let i = 0; i < length; i += 1) value += String.fromCharCode(view.getUint8(offset + i));
+    return value;
+  };
+  return {
+    riff: text(0, 4),
+    wave: text(8, 4),
+    fmt: text(12, 4),
+    channels: view.getUint16(22, true),
+    sampleRate: view.getUint32(24, true),
+    byteRate: view.getUint32(28, true),
+    blockAlign: view.getUint16(32, true),
+    bits: view.getUint16(34, true),
+    dataId: text(36, 4),
+    dataBytes: view.getUint32(40, true),
+    riffSize: view.getUint32(4, true),
+  };
+}
+
+function wavRms(buffer: ArrayBuffer): number {
+  const view = new DataView(buffer);
+  let sum = 0;
+  let count = 0;
+  for (let i = 44; i + 1 < buffer.byteLength; i += 2) {
+    const value = view.getInt16(i, true) / 32768;
+    sum += value * value;
+    count += 1;
+  }
+  return count ? Math.sqrt(sum / count) : 0;
+}
+
+function sineWave(sampleRate: number, seconds: number, frequency = 440): Float32Array {
+  const length = Math.round(sampleRate * seconds);
+  const samples = new Float32Array(length);
+  for (let i = 0; i < length; i += 1) {
+    samples[i] = Math.sin((2 * Math.PI * frequency * i) / sampleRate) * 0.5;
+  }
+  return samples;
+}
+
+describe('Audio pre-roll buffer', () => {
+  it('keeps only the configured duration and drains samples in order', () => {
+    const buffer = new AudioPreRollBuffer(100, 100);
+    buffer.push(new Float32Array([0, 1, 2, 3, 4]));
+    buffer.push(new Float32Array([5, 6, 7, 8, 9]));
+    expect(buffer.sampleCount).toBe(10);
+    buffer.push(new Float32Array([10, 11, 12, 13, 14]));
+    expect(buffer.sampleCount).toBe(10);
+    const drained = buffer.drain();
+    expect(drained).toHaveLength(2);
+    expect(Array.from(drained[0])).toEqual([5, 6, 7, 8, 9]);
+    expect(Array.from(drained[1])).toEqual([10, 11, 12, 13, 14]);
+    expect(buffer.sampleCount).toBe(0);
+    expect(buffer.drain()).toEqual([]);
+  });
+
+  it('trims oversized chunks to their newest samples and clears on demand', () => {
+    const buffer = new AudioPreRollBuffer(100, 100);
+    const oversized = new Float32Array(25);
+    for (let i = 0; i < oversized.length; i += 1) oversized[i] = i;
+    buffer.push(oversized);
+    expect(buffer.sampleCount).toBe(10);
+    expect(Array.from(buffer.drain()[0])).toEqual([15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
+    buffer.push(new Float32Array([1, 2, 3]));
+    buffer.clear();
+    expect(buffer.sampleCount).toBe(0);
+    expect(buffer.drain()).toEqual([]);
+  });
+});
+
+describe('PCM to WAV encoding', () => {
+  it('encodes 48kHz PCM into 16kHz 16-bit mono WAV with accurate duration', () => {
+    const wav = encodePcmToWav([sineWave(48000, 1)], 48000);
+    const info = readWavInfo(wav);
+    expect(info.riff).toBe('RIFF');
+    expect(info.wave).toBe('WAVE');
+    expect(info.fmt).toBe('fmt ');
+    expect(info.dataId).toBe('data');
+    expect(info.channels).toBe(1);
+    expect(info.sampleRate).toBe(16000);
+    expect(info.bits).toBe(16);
+    expect(info.blockAlign).toBe(2);
+    expect(info.byteRate).toBe(32000);
+    expect(info.dataBytes).toBe(16000 * 2);
+    expect(info.riffSize).toBe(36 + info.dataBytes);
+    expect(wav.byteLength).toBe(44 + info.dataBytes);
+    expect(info.dataBytes / info.byteRate).toBeCloseTo(1, 3);
+    expect(wavRms(wav)).toBeGreaterThan(0.1);
+  });
+
+  it('encodes 16kHz PCM without changing the duration and keeps a non-silent signal', () => {
+    const wav = encodePcmToWav([sineWave(16000, 0.5)], 16000);
+    const info = readWavInfo(wav);
+    expect(info.sampleRate).toBe(16000);
+    expect(info.dataBytes).toBe(8000 * 2);
+    expect(wav.byteLength).toBe(44 + 16000);
+    expect(info.dataBytes / info.byteRate).toBeCloseTo(0.5, 3);
+    expect(wavRms(wav)).toBeGreaterThan(0.1);
   });
 });

@@ -211,3 +211,87 @@ test('a free model daily limit is explained', async () => {
   mock.server.close();
   pages.server.close();
 });
+
+test('sending clears the prompt and a new tab has an empty hero prompt', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.fill('#hero-prompt', 'Read the page title');
+  await win.click('#hero-form button[type="submit"]');
+  await expect.poll(async () => {
+    return win.evaluate(async () => {
+      const snapshot = await (window as any).cordoval.invoke('state:get');
+      return snapshot.currentJob?.prompt || snapshot.jobs?.[0]?.prompt || '';
+    });
+  }, { timeout: 20000 }).toMatch(/read the page title/i);
+  await expect(win.locator('#prompt')).toHaveValue('');
+  await expect(win.locator('#hero-prompt')).toHaveValue('');
+  await win.evaluate(() => {
+    (document.getElementById('hero-prompt') as HTMLInputElement).value = 'old voice command';
+  });
+  await win.evaluate(async () => (window as any).cordoval.invoke('tab:new', {}));
+  await expect(win.locator('#hero-prompt')).toHaveValue('');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('an assistant error resets on a new tab and can be dismissed', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.evaluate(async () => {
+    await (window as any).cordoval.invoke('settings:update', { chatModel: 'example/helper:free' });
+  });
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#orb-label')).toHaveText('Something went wrong', { timeout: 20000 });
+  await expect(win.locator('#btn-dismiss-error')).toBeVisible();
+  await expect.poll(async () => {
+    const inspect = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return inspect.jobRunning;
+  }).toBe(false);
+  await win.click('#btn-dismiss-error');
+  await expect(win.locator('#orb-label')).not.toHaveText('Something went wrong');
+  await expect(win.locator('#assistant-error')).toBeHidden();
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#orb-label')).toHaveText('Something went wrong', { timeout: 20000 });
+  await expect.poll(async () => {
+    const inspect = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return inspect.jobRunning;
+  }).toBe(false);
+  await win.evaluate(async () => (window as any).cordoval.invoke('tab:new', {}));
+  await expect(win.locator('#orb-label')).not.toHaveText('Something went wrong');
+  await expect(win.locator('#assistant-error')).toBeHidden();
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('numbered list replies keep their numbering and escape HTML', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.fill('#prompt', 'numbered list reply');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('Third step', { timeout: 20000 });
+  await expect(win.locator('#steps li ol')).toHaveCount(1);
+  await expect(win.locator('#steps li ol li')).toHaveCount(3);
+  const listStyle = await win.locator('#steps li ol').evaluate((el) => getComputedStyle(el).listStyleType);
+  expect(listStyle).toBe('decimal');
+  await expect(win.locator('#steps script')).toHaveCount(0);
+  await expect(win.locator('#steps')).toContainText('<script>alert(1)</script>');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('the browser menu keeps the web page visible', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await win.click('#btn-menu');
+  await expect(win.locator('#app-menu')).toBeVisible();
+  const inspect = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+  expect(inspect.chromePanelOpen).toBe(false);
+  expect(pageWindow(app, 'home.html')).toBeTruthy();
+  await win.keyboard.press('Escape');
+  await expect(win.locator('#app-menu')).toBeHidden();
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});

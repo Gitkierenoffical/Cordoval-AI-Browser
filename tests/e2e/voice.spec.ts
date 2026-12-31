@@ -39,9 +39,48 @@ test('built-in transcription works with the network off', async () => {
   await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
   const talk = win.locator('#btn-talk');
   await talk.dispatchEvent('mousedown');
-  await win.waitForTimeout(2200);
+  await win.waitForTimeout(4200);
   await talk.dispatchEvent('mouseup');
-  await expect(win.locator('#prompt')).toHaveValue(/read the page title/i, { timeout: 30000 });
+  await expect.poll(async () => {
+    return win.evaluate(async () => {
+      const snapshot = await (window as any).cordoval.invoke('state:get');
+      return snapshot.currentJob?.prompt || snapshot.jobs?.[0]?.prompt || '';
+    });
+  }, { timeout: 30000 }).toMatch(/read the page title/i);
+  await expect(win.locator('#prompt')).toHaveValue('');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('hands-free speech starts and completes a job', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/hands-free-read-title.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await win.locator('#btn-hands-free').dispatchEvent('click');
+  await expect(win.locator('#btn-hands-free')).toHaveAttribute('aria-pressed', 'true');
+  await expect(win.locator('#steps')).toContainText('The page title was read', { timeout: 30000 });
+  await expect(win.locator('#assistant-error')).toBeHidden();
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('hold-to-talk captures the full phrase and starts the job', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/read-title.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  const talk = win.locator('#btn-talk');
+  await talk.dispatchEvent('mousedown');
+  await win.waitForTimeout(4200);
+  await talk.dispatchEvent('mouseup');
+  await expect.poll(async () => {
+    return win.evaluate(async () => {
+      const snapshot = await (window as any).cordoval.invoke('state:get');
+      return snapshot.currentJob?.prompt || snapshot.jobs?.[0]?.prompt || '';
+    });
+  }, { timeout: 30000 }).toMatch(/read the page title/i);
+  await expect(win.locator('#prompt')).toHaveValue('');
   await app.close();
   mock.server.close();
   pages.server.close();

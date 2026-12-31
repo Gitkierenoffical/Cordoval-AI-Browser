@@ -118,13 +118,14 @@ function registerIpc(): void {
     const remember = payload?.remember === undefined ? getSettings().rememberKey : Boolean(payload.remember);
     const result = saveKey(String(payload.key || ''), remember);
     if (result.ok) {
+      browser.publish();
       try {
         await ensureChatModelForAccount();
       } catch {
         // The key can still be saved if the model list is unavailable.
       }
+      browser.publish();
     }
-    browser.publish();
     return result;
   }, true);
   handle('key:clear', () => {
@@ -285,6 +286,17 @@ function registerIpc(): void {
     }
   }, true);
 
+  handle('voice:abort', () => {
+    browser.transcribeAbort?.abort();
+    voiceEngine.cancel();
+    return true;
+  }, true);
+
+  handle('assistant:clear-error', () => {
+    browser.assistant.clearError();
+    return true;
+  }, true);
+
   handle('mic:set', (_e, payload) => {
     browser.micActive = Boolean(payload.active);
     if (payload.active) browser.assistant.setState('listening');
@@ -398,6 +410,7 @@ function registerIpc(): void {
       overlayOpen: browser.overlayVisible(),
       lastSpokenBytes: browser.lastSpokenBytes,
       downloads: browser.downloads.map((item) => ({ filename: item.filename, state: item.state })),
+      chromePanelOpen: browser.chromePanelOpen,
     };
   }, true);
 }

@@ -21,9 +21,15 @@ test('voice path records from the talk button and starts the job', async () => {
   await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
   const talk = win.locator('#btn-talk');
   await talk.dispatchEvent('mousedown');
-  await win.waitForTimeout(2200);
+  await win.waitForTimeout(4200);
   await talk.dispatchEvent('mouseup');
-  await expect(win.locator('#prompt')).toHaveValue(/read the page title/i, { timeout: 30000 });
+  await expect.poll(async () => {
+    return win.evaluate(async () => {
+      const snapshot = await (window as any).cordoval.invoke('state:get');
+      return snapshot.currentJob?.prompt || snapshot.jobs?.[0]?.prompt || '';
+    });
+  }, { timeout: 30000 }).toMatch(/read the page title/i);
+  await expect(win.locator('#prompt')).toHaveValue('');
   await expect(win.locator('#steps')).toContainText('Reading the page', { timeout: 20000 });
   await app.close();
   mock.server.close();

@@ -64,6 +64,22 @@ export function mapStatus(status: number, body: string, audio = false): OpenRout
   return new OpenRouterError('provider', `OpenRouter returned an error (${status}). ${body.slice(0, 180)}`);
 }
 
+export function formatFreeLimitMessage(
+  currentModel: string,
+  models: { id: string; name: string; free?: boolean }[],
+): string {
+  const base =
+    "This free model has reached its daily limit. OpenRouter's free daily request limit is shared across your whole account, so you can try again tomorrow or switch to a paid model.";
+  const alternative = models.find(
+    (model) =>
+      model.id !== currentModel &&
+      model.free === true &&
+      !mentionsLlama(model.id, model.name || model.id),
+  );
+  if (!alternative) return base;
+  return `${base} Another free model listed in Settings is ${alternative.name || alternative.id}.`;
+}
+
 function retryAfterMs(response: Response): number {
   const raw = response.headers.get('retry-after');
   const seconds = Number(raw);

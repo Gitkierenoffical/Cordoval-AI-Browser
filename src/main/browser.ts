@@ -42,6 +42,7 @@ import {
   getJobs,
   getSettings,
   setBookmarks,
+  updateHistoryTitle,
   updateSettings,
 } from './store';
 import { encryptionAvailable, getKeyForMainProcess, hasStoredKey, keyStorageMode, loadKey } from './keystore';
@@ -650,6 +651,7 @@ export class BrowserController {
 
   async createTab(url: string, userOpened: boolean): Promise<string> {
     if (!this.window) throw new Error('No window');
+    if (!this.jobRunning && this.assistant.state === 'error') this.assistant.clearError();
     const view = new WebContentsView({
       webPreferences: {
         sandbox: true,
@@ -726,6 +728,7 @@ export class BrowserController {
     });
     contents.on('page-title-updated', (_e, title) => {
       tab.title = title || tab.title;
+      if (title && tab.url && !tab.url.startsWith('cordoval://')) updateHistoryTitle(tab.url, title);
       this.publish();
     });
     contents.on('page-favicon-updated', (_e, favicons) => {
