@@ -168,6 +168,13 @@ function registerIpc(): void {
     return true;
   }, true);
 
+  handle('speech:cancel', () => {
+    browser.assistant.cancelSpeech();
+    voiceEngine.cancel();
+    browser.publish();
+    return true;
+  }, true);
+
   handle('voice:prepare', async () => {
     if (!builtinVoice(getSettings().sttModel) && !builtinVoice(getSettings().ttsModel)) return { ok: true };
     browser.voiceBusy = true;

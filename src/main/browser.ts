@@ -241,7 +241,7 @@ export class BrowserController {
     this.overlayEpoch += 1;
     this.currentApproval = null;
     this.hideOverlay();
-    this.window?.webContents.send('audio:stop');
+    this.stopAudio('stop');
     this.transcribeAbort?.abort();
     this.voiceBusy = false;
     this.activeTab()?.view.webContents.stop();
@@ -886,8 +886,12 @@ export class BrowserController {
     this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64'), sessionId });
   }
 
-  stopAudio(): void {
-    this.window?.webContents.send('audio:stop');
+  stopAudio(reason: 'interrupt' | 'stop' = 'interrupt'): void {
+    this.window?.webContents.send('audio:stop', { reason });
+  }
+
+  notifyReplyFinished(): void {
+    this.window?.webContents.send('assistant:reply-finished');
   }
 
   publish(): void {

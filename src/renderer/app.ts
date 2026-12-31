@@ -3,6 +3,7 @@ import {
   KOKORO_BRITISH_VOICES,
   KOKORO_DEFAULT_VOICE,
   KOKORO_VOICES,
+  VadTracker,
   type KokoroVoice,
 } from '../shared/logic/speech';
 
@@ -10,8 +11,10 @@ interface CordovalApi {
   invoke: (channel: string, payload?: unknown) => Promise<any>;
   onState: (handler: (state: any) => void) => void;
   onAudio: (handler: (payload: { mime: string; data: string; sessionId?: string }) => void) => void;
-  onAudioStop: (handler: () => void) => void;
+  onAudioStop: (handler: (payload?: { reason?: 'interrupt' | 'stop' }) => void) => void;
+  onReplyFinished: (handler: () => void) => void;
   onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => void;
+  stopSpeaking: () => Promise<any>;
 }
 
 const api = (window as unknown as { cordoval: CordovalApi }).cordoval;
@@ -32,6 +35,21 @@ let audioQueue: { mime: string; data: string }[] = [];
 let audioBusy = false;
 let ttsChoices: any[] = [];
 let talkToken = 0;
+let awaitingReply = false;
+let replyAudioPending = false;
+let handsFreePaused = false;
+let lastHandsFreeSetting: boolean | null = null;
+let hfStream: MediaStream | null = null;
+let hfContext: AudioContext | null = null;
+let hfAnalyser: AnalyserNode | null = null;
+let hfTimer = 0;
+let hfVad: VadTracker | null = null;
+let hfRecorder: MediaRecorder | null = null;
+let hfChunks: Blob[] = [];
+let hfRecording = false;
+let hfProcessing = false;
+let hfStarting = false;
+let hfToken = 0;
 
 function applyTheme(appearance: string): void {
   const dark =
@@ -97,6 +115,20 @@ function setOrb(el: HTMLElement, next: string, label: string): void {
 function render(next: any): void {
   state = next;
   applyTheme(next.settings.appearance);
+  const nowHandsFree = Boolean(next.settings.handsFree);
+  if (lastHandsFreeSetting === null) {
+    lastHandsFreeSetting = nowHandsFree;
+    if (nowHandsFree && next.settings.firstUseAccepted && !jobActive()) {
+      handsFreePaused = false;
+      void startHandsFreeSession();
+    }
+  } else if (nowHandsFree !== lastHandsFreeSetting) {
+    applyHandsFreeLocal(nowHandsFree);
+  }
+  if (awaitingReply && next.assistantState === 'error' && !next.pendingApproval) {
+    awaitingReply = false;
+    maybeResumeHandsFree();
+  }
   renderTabs();
   const active = next.tabs.find((tab: any) => tab.id === next.activeTabId);
   const shownUrl = !active?.url || active.url === 'cordoval://newtab/' || String(active.url).includes('newtab.html') ? '' : active.url;
@@ -167,6 +199,292 @@ function renderTabs(): void {
   strip.appendChild(add);
 }
 
+function audioIsActive(): boolean {
+  return audioBusy || Boolean(playing) || audioQueue.length > 0;
+}
+
+function jobActive(): boolean {
+  if (!state) return false;
+  const status = state.currentJob?.status;
+  return (
+    status === 'running' ||
+    ['thinking', 'working', 'waiting'].includes(state.assistantState) ||
+    Boolean(state.pendingApproval)
+  );
+}
+
+function setAssistantError(message: string): void {
+  const err = $('assistant-error');
+  err.hidden = false;
+  err.textContent = message;
+}
+
+function applyHandsFreeLocal(enabled: boolean): void {
+  lastHandsFreeSetting = enabled;
+  if (state) state.settings.handsFree = enabled;
+  if (enabled) {
+    handsFreePaused = false;
+    if (!jobActive() && !state?.voiceBusy) {
+      if (hfStream) {
+        hfVad?.reset();
+        void api.invoke('mic:set', { active: true });
+      } else {
+        void startHandsFreeSession();
+      }
+    }
+  } else {
+    handsFreePaused = false;
+    stopHandsFreeSession();
+  }
+  if (state) renderAssistant();
+}
+
+async function setHandsFree(enabled: boolean): Promise<void> {
+  lastHandsFreeSetting = enabled;
+  await api.invoke('settings:update', { handsFree: enabled });
+  applyHandsFreeLocal(enabled);
+}
+
+function teardownHandsFreeMedia(): void {
+  if (hfTimer) {
+    clearInterval(hfTimer);
+    hfTimer = 0;
+  }
+  if (hfRecorder) {
+    try {
+      hfRecorder.onstop = null;
+      if (hfRecorder.state !== 'inactive') hfRecorder.stop();
+    } catch {
+      // The recorder may already have stopped.
+    }
+    hfRecorder = null;
+  }
+  hfRecording = false;
+  hfChunks = [];
+  if (hfStream) {
+    hfStream.getTracks().forEach((track) => track.stop());
+    hfStream = null;
+  }
+  if (hfContext) {
+    void hfContext.close();
+    hfContext = null;
+  }
+  hfAnalyser = null;
+  hfVad = null;
+  setLevel(0);
+}
+
+function stopHandsFreeSession(): void {
+  hfToken += 1;
+  hfStarting = false;
+  hfProcessing = false;
+  const hadMedia = Boolean(hfStream || hfTimer || hfRecorder);
+  teardownHandsFreeMedia();
+  if (hadMedia && !recorder && !media) void api.invoke('mic:set', { active: false });
+}
+
+async function startHandsFreeSession(): Promise<void> {
+  if (!state?.settings?.handsFree || handsFreePaused) return;
+  if (hfStream || hfStarting) return;
+  if (recorder || media) return;
+  if (!state.settings.firstUseAccepted) return;
+  if (state.pendingApproval) return;
+  const token = ++hfToken;
+  hfStarting = true;
+  let stream: MediaStream | null = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (token !== hfToken || !state?.settings?.handsFree || handsFreePaused) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    hfStream = stream;
+    if (hfContext) void hfContext.close();
+    hfContext = new AudioContext();
+    const source = hfContext.createMediaStreamSource(stream);
+    hfAnalyser = hfContext.createAnalyser();
+    hfAnalyser.fftSize = 1024;
+    source.connect(hfAnalyser);
+    hfVad = new VadTracker();
+    await api.invoke('mic:set', { active: true });
+    if (token !== hfToken || !state?.settings?.handsFree || handsFreePaused) {
+      teardownHandsFreeMedia();
+      return;
+    }
+    hfTimer = window.setInterval(hfTick, 50);
+  } catch (error) {
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    if (token === hfToken) {
+      teardownHandsFreeMedia();
+      const name = (error as { name?: string }).name;
+      setAssistantError(name === 'NotFoundError' ? 'No microphone was found.' : 'Microphone access was denied.');
+    }
+  } finally {
+    if (token === hfToken) hfStarting = false;
+  }
+}
+
+function beginHandsFreeRecording(): void {
+  if (hfRecording || hfProcessing || !hfStream) return;
+  try {
+    hfChunks = [];
+    const rec = new MediaRecorder(hfStream);
+    hfRecorder = rec;
+    hfRecording = true;
+    rec.ondataavailable = (event) => {
+      if (event.data.size) hfChunks.push(event.data);
+    };
+    rec.start();
+  } catch {
+    hfRecording = false;
+    hfRecorder = null;
+  }
+}
+
+function beginBargeIn(): void {
+  clearAssistantError();
+  stopAudioPlayback();
+  void api.stopSpeaking();
+  if (!hfVad) return;
+  const now = performance.now();
+  hfVad.reset();
+  hfVad.startUtterance(now);
+  beginHandsFreeRecording();
+}
+
+function hfTick(): void {
+  if (!hfAnalyser || !hfVad || !state) return;
+  const data = new Float32Array(hfAnalyser.fftSize);
+  hfAnalyser.getFloatTimeDomainData(data);
+  let sum = 0;
+  for (const value of data) sum += value * value;
+  const rms = Math.sqrt(sum / data.length);
+  if (!audioIsActive() || hfRecording) setLevel(Math.min(1, rms * 4));
+  const now = performance.now();
+
+  if (hfRecording) {
+    const event = hfVad.step(rms, now);
+    if (event === 'speech-end') void finishHandsFreeUtterance();
+    return;
+  }
+  if (audioIsActive()) {
+    const event = hfVad.step(rms, now);
+    if (event === 'barge-in') beginBargeIn();
+    return;
+  }
+  if (hfProcessing || awaitingReply || jobActive() || !state.settings.handsFree || handsFreePaused) {
+    hfVad.reset();
+    setLevel(0);
+    return;
+  }
+  const event = hfVad.step(rms, now);
+  if (event === 'speech-start') beginHandsFreeRecording();
+}
+
+function stopRecorderToBlob(rec: MediaRecorder | null, chunks: Blob[]): Promise<Blob | null> {
+  if (!rec) return Promise.resolve(null);
+  const type = rec.mimeType || 'audio/webm';
+  if (rec.state === 'inactive') return Promise.resolve(new Blob(chunks, { type }));
+  return new Promise((resolve) => {
+    rec.onstop = () => resolve(new Blob(chunks, { type }));
+    try {
+      rec.stop();
+    } catch {
+      resolve(new Blob(chunks, { type }));
+    }
+  });
+}
+
+function wavIsSilent(wav: ArrayBuffer): boolean {
+  if (wav.byteLength <= 44) return true;
+  const view = new DataView(wav);
+  let sum = 0;
+  let count = 0;
+  for (let i = 44; i + 1 < wav.byteLength; i += 2) {
+    const value = view.getInt16(i, true) / 32768;
+    sum += value * value;
+    count += 1;
+  }
+  return count === 0 || Math.sqrt(sum / count) < 0.008;
+}
+
+function isSilentTranscriptionError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes('nothing was heard') || lower.includes('too short');
+}
+
+async function transcribeWav(wav: ArrayBuffer, token: number): Promise<any> {
+  const bytes = new Uint8Array(wav);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  const result = await api.invoke('voice:transcribe', { data: btoa(binary), format: 'wav' });
+  if (token !== hfToken) return { ok: false, stopped: true };
+  return result;
+}
+
+async function finishHandsFreeUtterance(): Promise<void> {
+  if (!hfRecording) return;
+  const token = hfToken;
+  hfRecording = false;
+  const rec = hfRecorder;
+  hfRecorder = null;
+  const chunks = hfChunks;
+  hfChunks = [];
+  const blob = await stopRecorderToBlob(rec, chunks);
+  if (token !== hfToken) return;
+  hfProcessing = true;
+  try {
+    setLevel(0);
+    if (!blob || !blob.size) return;
+    const wav = await blobToWav(blob);
+    if (token !== hfToken) return;
+    if (!wav || wavIsSilent(wav)) return;
+    const result = await transcribeWav(wav, token);
+    if (token !== hfToken || result?.stopped) return;
+    if (!result.ok) {
+      const message = String(result.message || 'Speech could not be transcribed.');
+      if (!isSilentTranscriptionError(message)) setAssistantError(message);
+      return;
+    }
+    const text = String(result.text || '').trim();
+    if (!text) return;
+    clearAssistantError();
+    ($('prompt') as HTMLTextAreaElement).value = text;
+    ($('hero-prompt') as HTMLInputElement).value = text;
+    await sendPrompt(text);
+  } catch {
+    // A failed hands-free pass should not stop the listening loop.
+  } finally {
+    if (token === hfToken) {
+      hfProcessing = false;
+      hfVad?.reset();
+    }
+  }
+}
+
+function maybeResumeHandsFree(): void {
+  if (!state?.settings?.handsFree || handsFreePaused) return;
+  if (state.pendingApproval) return;
+  if (hfRecording || hfProcessing || recorder || media) return;
+  if (jobActive() || awaitingReply) return;
+  if (audioIsActive()) {
+    replyAudioPending = true;
+    return;
+  }
+  replyAudioPending = false;
+  if (!hfStream) {
+    void startHandsFreeSession();
+  } else {
+    hfVad?.reset();
+    void api.invoke('mic:set', { active: true });
+  }
+}
+
 function renderAssistant(): void {
   const labels: Record<string, string> = {
     idle: 'Idle',
@@ -180,7 +498,23 @@ function renderAssistant(): void {
   setOrb($('orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
   setOrb($('hero-orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
   $('orb-label').textContent = label;
-  ($('mic-flag') as HTMLElement).hidden = !state.micActive;
+  const handsFree = Boolean(state.settings?.handsFree);
+  const micFlag = $('mic-flag');
+  micFlag.hidden = !state.micActive;
+  micFlag.textContent = handsFree ? 'Listening (hands-free)' : 'Microphone on';
+  const banner = $('handsfree-banner');
+  banner.hidden = !handsFree;
+  if (handsFree) {
+    const listening = Boolean(state.micActive) || state.assistantState === 'listening';
+    $('handsfree-status').textContent = handsFreePaused
+      ? 'Hands-free paused'
+      : listening
+        ? 'Listening (hands-free)'
+        : 'Hands-free ready';
+  }
+  const hfButton = $('btn-hands-free');
+  hfButton.setAttribute('aria-pressed', handsFree ? 'true' : 'false');
+  hfButton.textContent = handsFree ? 'Hands-free on' : 'Hands-free';
   ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
   ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
   const working = ['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState);
@@ -287,6 +621,14 @@ function renderPanel(): void {
               <span></span>
             </label>
           </div>
+          <div class="switch-row">
+            <span id="hands-free-label">Hands-free mode</span>
+            <label class="switch">
+              <input id="hands-free" type="checkbox" aria-labelledby="hands-free-label" ${state.settings.handsFree ? 'checked' : ''}/>
+              <span></span>
+            </label>
+          </div>
+          <p class="note">Listen again automatically after each reply, and let you interrupt by talking.</p>
         </section>
         <section class="settings-section">
           <h3>Limits</h3>
@@ -337,6 +679,8 @@ function renderPanel(): void {
     });
     document.getElementById('clear-key')?.addEventListener('click', () => api.invoke('key:clear'));
     document.getElementById('save-settings')?.addEventListener('click', async () => {
+      const handsFree = (document.getElementById('hands-free') as HTMLInputElement).checked;
+      lastHandsFreeSetting = handsFree;
       await api.invoke('settings:update', {
         chatModel: (document.getElementById('chat-model') as HTMLSelectElement).value,
         sttModel: (document.getElementById('stt-model') as HTMLSelectElement).value,
@@ -347,7 +691,12 @@ function renderPanel(): void {
         stepLimit: Number((document.getElementById('steps-limit') as HTMLInputElement).value),
         appearance: (document.getElementById('appearance') as HTMLSelectElement).value,
         spokenReplies: (document.getElementById('spoken') as HTMLInputElement).checked,
+        handsFree,
       });
+      applyHandsFreeLocal(handsFree);
+    });
+    document.getElementById('hands-free')?.addEventListener('change', (event) => {
+      void setHandsFree((event.currentTarget as HTMLInputElement).checked);
     });
     document.getElementById('backup')?.addEventListener('click', () => api.invoke('backup:save'));
     document.getElementById('load-backup')?.addEventListener('click', async () => {
@@ -567,6 +916,9 @@ function discardRecording(): void {
 async function startTalk(): Promise<void> {
   const token = talkToken;
   clearAssistantError();
+  stopHandsFreeSession();
+  stopAudioPlayback();
+  void api.stopSpeaking();
   try {
     media = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
@@ -701,12 +1053,16 @@ async function sendPrompt(text: string): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
   clearAssistantError();
+  replyAudioPending = false;
   const result = await api.invoke('job:start', { prompt });
   if (!result.ok) {
+    awaitingReply = false;
     const err = $('assistant-error');
     err.hidden = false;
     err.textContent = result.message;
+    return;
   }
+  awaitingReply = true;
 }
 
 function bindTalk(button: HTMLElement): void {
@@ -735,6 +1091,16 @@ function bindTalk(button: HTMLElement): void {
       release();
     }
   });
+}
+
+function stopAll(): void {
+  handsFreePaused = true;
+  awaitingReply = false;
+  replyAudioPending = false;
+  stopAudioPlayback();
+  stopHandsFreeSession();
+  discardRecording();
+  void api.invoke('job:stop');
 }
 
 function bind(): void {
@@ -783,11 +1149,20 @@ function bind(): void {
     ($('prompt') as HTMLTextAreaElement).value = text;
     void sendPrompt(text);
   });
-  $('btn-stop').addEventListener('click', () => {
-    discardRecording();
-    void api.invoke('job:stop');
+  $('btn-stop').addEventListener('click', stopAll);
+  $('btn-hands-free').addEventListener('click', () => {
+    void setHandsFree(!state?.settings?.handsFree);
   });
-  $('btn-accept').addEventListener('click', () => api.invoke('first-use:accept'));
+  $('btn-handsfree-off').addEventListener('click', () => {
+    void setHandsFree(false);
+  });
+  $('btn-accept').addEventListener('click', async () => {
+    await api.invoke('first-use:accept');
+    if (state?.settings?.handsFree) {
+      handsFreePaused = false;
+      void startHandsFreeSession();
+    }
+  });
   bindTalk($('btn-talk'));
   bindTalk($('hero-talk'));
   document.querySelectorAll('[data-job]').forEach((button) => {
@@ -844,8 +1219,7 @@ function bind(): void {
       void api.invoke('zoom:set', { zoom: 1 });
     }
     if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || recorder)) {
-      discardRecording();
-      void api.invoke('job:stop');
+      stopAll();
     }
     if (ctrl && event.shiftKey && event.key.toLowerCase() === 'm') {
       event.preventDefault();
@@ -886,12 +1260,15 @@ function bind(): void {
 
 function stopAudioPlayback(): void {
   if (playing) {
+    playing.onended = null;
+    playing.onerror = null;
     playing.pause();
     playing = null;
   }
   audioQueue = [];
   audioBusy = false;
   audioSession = null;
+  replyAudioPending = false;
 }
 
 function playNextAudio(): void {
@@ -899,6 +1276,10 @@ function playNextAudio(): void {
   if (!next) {
     audioBusy = false;
     playing = null;
+    if (replyAudioPending) {
+      replyAudioPending = false;
+      maybeResumeHandsFree();
+    }
     return;
   }
   audioBusy = true;
@@ -931,9 +1312,25 @@ function enqueueAudio(payload: { mime: string; data: string; sessionId?: string 
 
 api.onState(render);
 api.onAudio(enqueueAudio);
-api.onAudioStop(() => {
+api.onAudioStop((payload) => {
+  const reason = payload?.reason || 'stop';
   stopAudioPlayback();
-  if (recorder || media) discardRecording();
+  if (reason === 'stop') {
+    handsFreePaused = true;
+    awaitingReply = false;
+    replyAudioPending = false;
+    stopHandsFreeSession();
+    if (recorder || media) discardRecording();
+  }
+});
+api.onReplyFinished(() => {
+  awaitingReply = false;
+  if (!state?.settings?.handsFree) return;
+  if (audioIsActive()) {
+    replyAudioPending = true;
+    return;
+  }
+  maybeResumeHandsFree();
 });
 bind();
 void api.invoke('state:get').then(render);

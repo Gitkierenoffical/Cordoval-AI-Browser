@@ -165,6 +165,7 @@ export class AssistantController {
   private busy = false;
   private stopped = false;
   private speechToken = 0;
+  private speechAbort: AbortController | null = null;
   state: AssistantState = 'idle';
   currentJob: JobRecord | null = null;
   pendingApproval: {
@@ -189,15 +190,17 @@ export class AssistantController {
     this.browser.publish();
   }
 
-  cancelSpeech(): void {
+  cancelSpeech(reason: 'interrupt' | 'stop' = 'interrupt'): void {
     this.speechToken += 1;
-    this.browser.stopAudio();
+    this.speechAbort?.abort();
+    this.speechAbort = null;
+    this.browser.stopAudio(reason);
   }
 
   stop(): void {
     this.stopped = true;
     this.abort?.abort();
-    this.cancelSpeech();
+    this.cancelSpeech('stop');
     if (this.pendingApproval) {
       this.pendingApproval.resolve(false);
       this.pendingApproval = null;
@@ -335,6 +338,7 @@ export class AssistantController {
     this.browser.clearHighlight();
     this.setState(job.status === 'error' ? 'error' : 'idle');
     this.browser.publish();
+    if (job.status === 'done' && !this.stopped) this.browser.notifyReplyFinished();
   }
 
   pendingVoiceCost: CostRecord | null = null;
@@ -370,10 +374,12 @@ export class AssistantController {
     if (!settings.spokenReplies || this.stopped) return;
     const sentences = splitIntoSentences(cleanMarkdownForSpeech(text));
     if (!sentences.length) return;
-    this.cancelSpeech();
+    this.cancelSpeech('interrupt');
     const token = this.speechToken;
+    const speechAbort = new AbortController();
+    this.speechAbort = speechAbort;
     const sessionId = this.browser.newAudioSession();
-    const stillCurrent = () => !this.stopped && token === this.speechToken;
+    const stillCurrent = () => !this.stopped && token === this.speechToken && !speechAbort.signal.aborted;
     if (!settings.ttsModel || settings.ttsModel === 'builtin') {
       try {
         const { voiceEngine } = await import('./voice');
@@ -396,7 +402,7 @@ export class AssistantController {
       return;
     }
     try {
-      const models = await listTtsModels('', this.abort?.signal);
+      const models = await listTtsModels('', speechAbort.signal);
       if (!stillCurrent()) return;
       const chosen = models.find((item) => item.id === settings.ttsModel);
       if (!chosen) {
@@ -411,7 +417,7 @@ export class AssistantController {
           chosen.id,
           sentence,
           voice,
-          this.abort?.signal ?? new AbortController().signal,
+          speechAbort.signal,
           format,
         );
         if (this.currentJob) this.currentJob.cost = addCost(this.currentJob.cost, result.cost);

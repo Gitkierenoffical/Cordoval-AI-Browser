@@ -1,3 +1,128 @@
+export const VAD_SPEECH_THRESHOLD = 0.025;
+export const VAD_SILENCE_THRESHOLD = 0.015;
+export const VAD_BARGE_IN_THRESHOLD = 0.06;
+export const VAD_SPEECH_FRAMES = 2;
+export const VAD_END_SILENCE_MS = 1200;
+export const VAD_MAX_UTTERANCE_MS = 30000;
+export const VAD_BARGE_IN_MS = 150;
+
+export type VadEvent = 'none' | 'speech-start' | 'speech-end' | 'barge-in';
+
+export interface VadOptions {
+  speechThreshold: number;
+  silenceThreshold: number;
+  bargeInThreshold: number;
+  speechFrames: number;
+  endSilenceMs: number;
+  maxUtteranceMs: number;
+  bargeInMs: number;
+}
+
+export const DEFAULT_VAD_OPTIONS: VadOptions = {
+  speechThreshold: VAD_SPEECH_THRESHOLD,
+  silenceThreshold: VAD_SILENCE_THRESHOLD,
+  bargeInThreshold: VAD_BARGE_IN_THRESHOLD,
+  speechFrames: VAD_SPEECH_FRAMES,
+  endSilenceMs: VAD_END_SILENCE_MS,
+  maxUtteranceMs: VAD_MAX_UTTERANCE_MS,
+  bargeInMs: VAD_BARGE_IN_MS,
+};
+
+export class VadTracker {
+  private readonly options: VadOptions;
+  private speaking = false;
+  private speechFrames = 0;
+  private speechStartedAt: number | null = null;
+  private lastVoiceAt = 0;
+  private bargeInStartedAt: number | null = null;
+  private bargeInFired = false;
+  lastEndReason: 'silence' | 'max-duration' | null = null;
+
+  constructor(options: Partial<VadOptions> = {}) {
+    this.options = { ...DEFAULT_VAD_OPTIONS, ...options };
+  }
+
+  get isSpeaking(): boolean {
+    return this.speaking;
+  }
+
+  reset(): void {
+    this.speaking = false;
+    this.speechFrames = 0;
+    this.speechStartedAt = null;
+    this.lastVoiceAt = 0;
+    this.bargeInStartedAt = null;
+    this.bargeInFired = false;
+    this.lastEndReason = null;
+  }
+
+  startUtterance(nowMs: number): void {
+    this.speaking = true;
+    this.speechFrames = 0;
+    this.speechStartedAt = nowMs;
+    this.lastVoiceAt = nowMs;
+    this.bargeInStartedAt = null;
+    this.bargeInFired = false;
+    this.lastEndReason = null;
+  }
+
+  step(rms: number, nowMs: number): VadEvent {
+    const value = Number.isFinite(rms) ? Math.max(0, rms) : 0;
+    let bargeIn = false;
+
+    if (value > this.options.bargeInThreshold) {
+      if (this.bargeInStartedAt === null) this.bargeInStartedAt = nowMs;
+      if (!this.bargeInFired && nowMs - this.bargeInStartedAt >= this.options.bargeInMs) {
+        this.bargeInFired = true;
+        bargeIn = true;
+      }
+    } else {
+      this.bargeInStartedAt = null;
+      this.bargeInFired = false;
+    }
+
+    if (this.speaking) {
+      if (value > this.options.silenceThreshold) this.lastVoiceAt = nowMs;
+      const startedAt = this.speechStartedAt ?? nowMs;
+      if (nowMs - startedAt >= this.options.maxUtteranceMs) {
+        this.endUtterance('max-duration');
+        return 'speech-end';
+      }
+      if (nowMs - this.lastVoiceAt >= this.options.endSilenceMs) {
+        this.endUtterance('silence');
+        return 'speech-end';
+      }
+      return bargeIn ? 'barge-in' : 'none';
+    }
+
+    if (value > this.options.speechThreshold) {
+      this.speechFrames += 1;
+      if (this.speechFrames >= this.options.speechFrames) {
+        this.speaking = true;
+        this.speechStartedAt = nowMs;
+        this.lastVoiceAt = nowMs;
+        this.speechFrames = 0;
+        this.lastEndReason = null;
+        return bargeIn ? 'barge-in' : 'speech-start';
+      }
+    } else {
+      this.speechFrames = 0;
+    }
+
+    return bargeIn ? 'barge-in' : 'none';
+  }
+
+  private endUtterance(reason: 'silence' | 'max-duration'): void {
+    this.speaking = false;
+    this.speechFrames = 0;
+    this.speechStartedAt = null;
+    this.lastVoiceAt = 0;
+    this.bargeInStartedAt = null;
+    this.bargeInFired = false;
+    this.lastEndReason = reason;
+  }
+}
+
 export function chooseSpeechFormat(formats: string[] | undefined): string {
   const list = formats && formats.length ? formats : ['mp3'];
   if (list.includes('mp3')) return 'mp3';

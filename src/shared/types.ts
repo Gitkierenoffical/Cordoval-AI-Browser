@@ -80,6 +80,7 @@ export interface VoiceModelChoice extends ModelChoice {
 export interface Settings {
   appearance: Appearance;
   spokenReplies: boolean;
+  handsFree: boolean;
   chatModel: string;
   sttModel: string;
   ttsModel: string;
@@ -155,6 +156,7 @@ export interface OverlayPayload {
 export const DEFAULT_SETTINGS: Settings = {
   appearance: 'system',
   spokenReplies: true,
+  handsFree: false,
   chatModel: '',
   sttModel: 'builtin',
   ttsModel: 'builtin',

@@ -7,6 +7,11 @@ import {
   KOKORO_VOICES,
   kokoroSpeakerId,
   splitIntoSentences,
+  VadTracker,
+  VAD_BARGE_IN_MS,
+  VAD_END_SILENCE_MS,
+  VAD_MAX_UTTERANCE_MS,
+  VAD_SPEECH_FRAMES,
 } from '../../src/shared/logic/speech';
 
 describe('Markdown cleaning for speech', () => {
@@ -45,6 +50,80 @@ describe('sentence splitting', () => {
 
   it('returns an empty list for empty text', () => {
     expect(splitIntoSentences('   ')).toEqual([]);
+  });
+});
+
+describe('Voice activity detection', () => {
+  it('detects speech start after consecutive frames above the speech threshold', () => {
+    const vad = new VadTracker();
+    expect(vad.step(0.03, 0)).toBe('none');
+    expect(vad.step(0.03, 50)).toBe('speech-start');
+    expect(vad.isSpeaking).toBe(true);
+    expect(VAD_SPEECH_FRAMES).toBe(2);
+  });
+
+  it('does not start on silence or one short burst', () => {
+    const vad = new VadTracker();
+    expect(vad.step(0.005, 0)).toBe('none');
+    expect(vad.step(0.005, 50)).toBe('none');
+    expect(vad.step(0.05, 100)).toBe('none');
+    expect(vad.step(0.005, 150)).toBe('none');
+    expect(vad.isSpeaking).toBe(false);
+  });
+
+  it('ends an utterance after sustained silence', () => {
+    const vad = new VadTracker();
+    vad.step(0.03, 0);
+    expect(vad.step(0.03, 50)).toBe('speech-start');
+    expect(vad.step(0.01, 100)).toBe('none');
+    expect(vad.step(0.01, 50 + VAD_END_SILENCE_MS - 1)).toBe('none');
+    expect(vad.step(0.01, 50 + VAD_END_SILENCE_MS)).toBe('speech-end');
+    expect(vad.lastEndReason).toBe('silence');
+    expect(vad.isSpeaking).toBe(false);
+  });
+
+  it('keeps listening while low level speech continues above the silence threshold', () => {
+    const vad = new VadTracker();
+    vad.step(0.03, 0);
+    expect(vad.step(0.03, 50)).toBe('speech-start');
+    expect(vad.step(0.02, 1000)).toBe('none');
+    expect(vad.step(0.02, 2000)).toBe('none');
+    expect(vad.step(0.005, 2600)).toBe('none');
+    expect(vad.step(0.005, 2000 + VAD_END_SILENCE_MS)).toBe('speech-end');
+  });
+
+  it('ends an utterance when the maximum duration is reached', () => {
+    const vad = new VadTracker();
+    vad.step(0.03, 0);
+    expect(vad.step(0.03, 50)).toBe('speech-start');
+    expect(vad.step(0.03, 50 + VAD_MAX_UTTERANCE_MS - 1)).toBe('none');
+    expect(vad.step(0.03, 50 + VAD_MAX_UTTERANCE_MS)).toBe('speech-end');
+    expect(vad.lastEndReason).toBe('max-duration');
+  });
+
+  it('detects barge-in with a higher sustained threshold', () => {
+    const quiet = new VadTracker();
+    quiet.startUtterance(0);
+    expect(quiet.step(0.05, 0)).toBe('none');
+    expect(quiet.step(0.05, 50)).toBe('none');
+    expect(quiet.step(0.05, 100)).toBe('none');
+    expect(quiet.step(0.05, 150)).toBe('none');
+
+    const loud = new VadTracker();
+    loud.startUtterance(0);
+    expect(loud.step(0.08, 0)).toBe('none');
+    expect(loud.step(0.08, 50)).toBe('none');
+    expect(loud.step(0.08, 100)).toBe('none');
+    expect(loud.step(0.08, VAD_BARGE_IN_MS)).toBe('barge-in');
+  });
+
+  it('does not fire barge-in for a brief loud click', () => {
+    const vad = new VadTracker();
+    vad.startUtterance(0);
+    expect(vad.step(0.09, 0)).toBe('none');
+    expect(vad.step(0.09, 50)).toBe('none');
+    expect(vad.step(0.01, 100)).toBe('none');
+    expect(vad.step(0.09, 150)).toBe('none');
   });
 });
 
