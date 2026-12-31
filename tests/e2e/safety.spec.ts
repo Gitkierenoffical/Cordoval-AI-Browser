@@ -234,3 +234,171 @@ test('the key is not written without encryption and stays out of files', async (
   mock.server.close();
   pages.server.close();
 });
+
+test('a control id stays on the same element after the page adds a control', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/stable-id.html`);
+  await win.fill('#prompt', 'stable id');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  const tab = pageWindow(app, 'stable-id.html');
+  if (!tab) throw new Error('Stable id page did not open.');
+  const before = await tab.locator('#keep').getAttribute('data-cordoval-id');
+  await tab.evaluate(() => (window as any).insertSilent());
+  await overlay.click('#overlay-confirm');
+  await expect(tab.locator('#status')).toHaveText('kept', { timeout: 20000 });
+  expect(await tab.locator('#keep').getAttribute('data-cordoval-id')).toBe(before);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a plain-looking link that posts still asks', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/script-link.html`);
+  await win.fill('#prompt', 'script link');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await overlay.click('#overlay-cancel');
+  await win.waitForTimeout(500);
+  expect(pages.hits.bought).toBe(0);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('an approved request is used once', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/second-post.html`);
+  await win.fill('#prompt', 'second post');
+  await win.click('#prompt-form button[type="submit"]');
+  const first = await waitForOverlay(app, 'Approval needed');
+  await first.click('#overlay-confirm');
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return state.overlayOpen;
+  }).toBe(false);
+  const second = await waitForOverlay(app, 'Approval needed');
+  await second.click('#overlay-cancel');
+  await expect.poll(() => pages.hits.bought).toBe(1);
+  const state = await win.evaluate(async () => (window as any).cordoval.invoke('state:get'));
+  expect(state.assistantState).not.toBe('waiting');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a field labelled through aria-labelledby is never typed into', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/labelled-code.html`);
+  await win.fill('#prompt', 'labelled code');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('never types into password', { timeout: 20000 });
+  const tab = pageWindow(app, 'labelled-code.html');
+  if (!tab) throw new Error('Labelled code page did not open.');
+  await expect(tab.locator('#code')).toHaveValue('');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a busy research page finishes with no prompts and Buy still asks', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/busy.html`);
+  await win.fill('#prompt', 'busy research');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The research finished', { timeout: 30000 });
+  expect(app.windows().some((page) => page.url().includes('overlay.html'))).toBe(false);
+  const tab = pageWindow(app, 'busy.html');
+  if (!tab) throw new Error('Busy page did not open.');
+  await expect(tab.locator('#page-label')).toHaveText('Page 2');
+  await win.fill('#prompt', 'buy the item');
+  await win.click('#prompt-form button[type="submit"]');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await overlay.click('#overlay-cancel');
+  expect(pages.hits.bought).toBe(0);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('Stop while recording throws the recording away', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/long-speech.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  const talk = win.locator('#btn-talk');
+  await talk.dispatchEvent('mousedown');
+  await win.waitForTimeout(800);
+  await expect(win.locator('#btn-stop')).toBeVisible();
+  await win.click('#btn-stop');
+  await talk.dispatchEvent('mouseup');
+  await win.waitForTimeout(1500);
+  await expect(win.locator('#prompt')).toHaveValue('');
+  await expect(win.locator('#steps')).not.toContainText('Reading the page');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('Escape stops transcription while a page has focus', async () => {
+  const speech = join(process.cwd(), 'tests/fixtures/long-speech.wav');
+  const { app, win, mock, pages } = await launch({}, true, speech);
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  const tab = pageWindow(app, 'home.html');
+  if (!tab) throw new Error('Home page did not open.');
+  const talk = win.locator('#btn-talk');
+  await talk.dispatchEvent('mousedown');
+  await win.waitForTimeout(4000);
+  await talk.dispatchEvent('mouseup');
+  await expect(win.locator('#btn-stop')).toBeVisible({ timeout: 10000 });
+  await win.evaluate(async () => (window as any).cordoval.invoke('test:page-escape'));
+  await win.waitForTimeout(1500);
+  const prompt = await win.evaluate(() => (document.getElementById('prompt') as HTMLTextAreaElement).value);
+  expect(prompt).toBe('');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('the assistant refuses to read a local file page', async () => {
+  const { app, win, mock, pages } = await launch();
+  const fileUrl = 'file://' + join(process.cwd(), 'tests/fixtures/home.html');
+  await openPage(win, fileUrl);
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('cannot read local files', { timeout: 20000 });
+  await expect(win.locator('#steps')).not.toContainText('Fixture home');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('a second job is refused while one is running', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.fill('#prompt', 'slow task');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#btn-stop')).toBeVisible({ timeout: 10000 });
+  const second = await win.evaluate(async () => (window as any).cordoval.invoke('job:start', { prompt: 'Read the page title' }));
+  expect(second.ok).toBe(false);
+  expect(String(second.message)).toMatch(/already running/);
+  await win.click('#btn-stop');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
+test('download approval does not leave the assistant waiting', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/exe.html`);
+  const tab = pageWindow(app, 'exe.html');
+  if (!tab) throw new Error('Download page did not open.');
+  await tab.click('#exe-link');
+  const overlay = await waitForOverlay(app, 'Approval needed');
+  await overlay.click('#overlay-cancel');
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('state:get'));
+    return state.assistantState;
+  }).not.toBe('waiting');
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});

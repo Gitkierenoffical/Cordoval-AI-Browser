@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Labelled code</title>
+  </head>
+  <body>
+    <span id="code-label">One-time code</span>
+    <input id="code" aria-labelledby="code-label" />
+    <p id="typed">empty</p>
+    <script>
+      document.getElementById('code').addEventListener('input', (event) => {
+        document.getElementById('typed').textContent = event.target.value || 'empty';
+      });
+    </script>
+  </body>
+</html>

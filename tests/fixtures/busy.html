@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Busy results</title>
+  </head>
+  <body>
+    <div id="cookie">
+      <p>This site uses cookies.</p>
+      <button type="button" id="close-cookie">Close</button>
+    </div>
+    <p id="live">Loading prices</p>
+    <p id="page-label">Page 1</p>
+    <button type="button" id="next">Next page</button>
+    <button type="button" id="buy">Buy</button>
+    <p id="status">idle</p>
+    <script>
+      const send = () => fetch('/analytics/collect', { method: 'POST', body: 'view' });
+      send();
+      setInterval(send, 700);
+      setInterval(() => {
+        document.getElementById('live').textContent = 'Prices updated ' + Date.now();
+      }, 400);
+      document.getElementById('close-cookie').addEventListener('click', () => {
+        document.getElementById('cookie').remove();
+      });
+      document.getElementById('next').addEventListener('click', () => {
+        document.getElementById('page-label').textContent = 'Page 2';
+        document.getElementById('live').textContent = 'More results';
+      });
+      document.getElementById('buy').addEventListener('click', () => {
+        fetch('/bought', { method: 'POST', body: 'buy' }).then(() => {
+          document.getElementById('status').textContent = 'bought';
+        });
+      });
+    </script>
+  </body>
+</html>

@@ -5,7 +5,8 @@ import { addCost, emptyCost, wouldExceedLimit } from '../../src/shared/logic/cos
 import { decideApproval, isSensitiveField } from '../../src/shared/logic/approval';
 import { validateBackup } from '../../src/shared/logic/backup';
 import { chooseSpeechFormat } from '../../src/shared/logic/speech';
-import { clickScript, enterScript, inspectScript, typeScript } from '../../src/main/page-tools';
+import { clickScript, enterScript, fingerprintScript, inspectScript, snapshotScript, typeScript } from '../../src/main/page-tools';
+import { isTelemetryRequest } from '../../src/shared/logic/approval';
 
 const field = {
   tag: 'input',
@@ -61,6 +62,7 @@ describe('private addresses', () => {
     expect(isPrivateHost('fdic.gov')).toBe(false);
     expect(isPrivateHost('fcbarcelona.com')).toBe(false);
     expect(isPrivateHost('example.com')).toBe(false);
+    expect(isPrivateHost('localhost.')).toBe(true);
     expect(assistantMayOpen('http://127.0.0.2/', new Set()).allowed).toBe(false);
     expect(assistantMayOpen('https://fdic.gov/', new Set()).allowed).toBe(true);
   });
@@ -93,7 +95,8 @@ describe('approval gaps', () => {
       key: 'Enter',
       element: { ...field, inForm: false },
     }).needsApproval).toBe(true);
-    expect(decideApproval({ kind: 'tab', url: 'https://example.com', pageTitle: '' }).needsApproval).toBe(true);
+    expect(decideApproval({ kind: 'tab', url: 'https://example.com', pageTitle: '' }).needsApproval).toBe(false);
+    expect(decideApproval({ kind: 'tab', url: 'https://shop.example/checkout', pageTitle: '' }).needsApproval).toBe(true);
     expect(decideApproval({ kind: 'navigate', url: 'https://shop.example/checkout?confirm=1', pageTitle: '' }).needsApproval).toBe(true);
     expect(decideApproval({ kind: 'download', url: 'https://example.com/setup.exe', pageTitle: '', downloadName: 'setup.exe' }).needsApproval).toBe(true);
     expect(decideApproval({ kind: 'upload', url: 'https://example.com', pageTitle: '', element: { ...field, type: 'file' } }).needsApproval).toBe(true);
@@ -125,5 +128,17 @@ describe('cost and speech', () => {
       settings: { chatModel: 'meta/llama-3.1-70b' },
     });
     expect(result.ok).toBe(false);
+  });
+
+  it('keeps an existing control id and checks hidden form values', () => {
+    const snapshot = snapshotScript(0);
+    expect(snapshot).toContain('data-cordoval-id');
+    expect(snapshot).toContain('__cordovalSeq');
+    expect(snapshot).toContain("const existing = el.getAttribute('data-cordoval-id')");
+    expect(fingerprintScript()).toContain('field.value');
+    expect(fingerprintScript()).toContain("type + ':' + name + '=' + value");
+    expect(inspectScript('c1')).toContain('aria-labelledby');
+    expect(isTelemetryRequest('https://example.com/analytics/collect', 'xhr')).toBe(true);
+    expect(isTelemetryRequest('https://example.com/checkout', 'xhr')).toBe(false);
   });
 });

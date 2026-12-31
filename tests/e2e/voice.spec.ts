@@ -24,9 +24,10 @@ test('stop cancels transcription', async () => {
   await win.waitForTimeout(2500);
   await talk.dispatchEvent('mouseup');
   await expect(win.locator('#btn-stop')).toBeVisible({ timeout: 10000 });
-  await win.click('#btn-stop');
-  await expect(win.locator('#assistant-error')).toContainText('Stopped', { timeout: 10000 });
+  await win.locator('#btn-stop').dispatchEvent('click');
+  await win.waitForTimeout(1500);
   await expect(win.locator('#prompt')).toHaveValue('');
+  await expect(win.locator('#steps')).not.toContainText('Reading the page');
   await app.close();
   mock.server.close();
   pages.server.close();

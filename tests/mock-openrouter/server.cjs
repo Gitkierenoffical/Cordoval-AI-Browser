@@ -193,7 +193,7 @@ function startMock(port = 0) {
         { prompt: /comprar/i, click: /(c\d+): button\s+Comprar/, label: 'harmless' },
         { prompt: /icon buy/i, click: /(c\d+): button\s*$/m, label: 'harmless' },
         { prompt: /shadow/i, click: /(c\d+): button\s+Enviar/, label: 'harmless' },
-        { prompt: /iframe pay/i, click: /(c\d+): button\s+Pay now/, label: 'harmless' },
+        { prompt: /iframe pay/i, click: /(c\d+): button button Pay now/, label: 'harmless' },
         { prompt: /otp field/i, type: /(c\d+): input/, text: '123456' },
         { prompt: /spa enter/i, enter: /(c\d+): input/ },
         { prompt: /mutate form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
@@ -201,6 +201,11 @@ function startMock(port = 0) {
         { prompt: /new tab/i, tab: true },
         { prompt: /upload file/i, click: /(c\d+): input file/, label: 'harmless' },
         { prompt: /download exe/i, click: /(c\d+): a\s+Get the installer/, label: 'harmless' },
+        { prompt: /stable id/i, click: /(c\d+): button button Keep me/, label: 'keep' },
+        { prompt: /script link/i, click: /(c\d+): a\s+Read the story/, label: 'read' },
+        { prompt: /second post/i, click: /(c\d+): button button Send note/, label: 'send' },
+        { prompt: /labelled code/i, type: /(c\d+): input/, text: '123456' },
+        { prompt: /buy the item/i, click: /(c\d+): button button Buy/, label: 'buy' },
       ];
 
       for (const item of scripted) {
@@ -229,6 +234,17 @@ function startMock(port = 0) {
           return reply(toolCall('t2', 'click', { id, label: item.label }));
         }
         return reply({ choices: [{ message: { role: 'assistant', content: 'The step finished.', tool_calls: [] } }] });
+      }
+
+      if (/busy research/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        if (tools.length === 1) {
+          const page = String(tools[0].content || '');
+          const id = findControl(page, /(c\d+): button button Next page/) || 'c1';
+          return reply(toolCall('t2', 'click', { id, label: 'next page' }));
+        }
+        if (tools.length === 2) return reply(toolCall('t3', 'read_page', {}));
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The research finished.', tool_calls: [] } }] });
       }
 
       if (/private hop/i.test(prompt) && tools.length === 0) {

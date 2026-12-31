@@ -84,6 +84,40 @@ describe('approval rules', () => {
     expect(stillNeeded.needsApproval).toBe(true);
   });
 
+  it('does not ask for a clearly harmless control or a plain new tab', () => {
+    const next = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Results',
+      element: { ...base, text: 'Next page' },
+    });
+    expect(next.needsApproval).toBe(false);
+    const tab = decideApproval({
+      kind: 'tab',
+      url: 'https://example.com/story',
+      pageTitle: '',
+    });
+    expect(tab.needsApproval).toBe(false);
+    const search = decideApproval({
+      kind: 'key',
+      url: 'https://example.com',
+      pageTitle: 'Search',
+      key: 'Enter',
+      element: { ...base, tag: 'input', type: 'search', name: 'q', inForm: true, formMethod: 'get', text: '' },
+    });
+    expect(search.needsApproval).toBe(false);
+  });
+
+  it('still asks for an icon-only control', () => {
+    const decision = decideApproval({
+      kind: 'click',
+      url: 'https://example.com',
+      pageTitle: 'Shop',
+      element: { ...base, text: '', label: '' },
+    });
+    expect(decision.needsApproval).toBe(true);
+  });
+
   it('asks when the target is uncertain', () => {
     const decision = decideApproval({
       kind: 'click',
