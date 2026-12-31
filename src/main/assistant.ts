@@ -20,7 +20,6 @@ import {
   listChatModels,
   listTtsModels,
   OpenRouterError,
-  pickDefaultChatModel,
   speak,
   type ChatMessage,
 } from './openrouter';
@@ -34,7 +33,7 @@ import {
   scrollScript,
   typeScript,
 } from './page-tools';
-import { getSettings, saveJob, updateSettings } from './store';
+import { getSettings, saveJob } from './store';
 import type { BrowserController } from './browser';
 
 const TOOLS = [
@@ -230,16 +229,17 @@ export class AssistantController {
 
     let model = settings.chatModel;
     if (model.toLowerCase().includes('llama')) model = '';
-    if (!model) {
-      try {
-        model = await pickDefaultChatModel();
-        if (!model) {
+    try {
+      const { ensureChatModelForAccount } = await import('./openrouter');
+      model = (await ensureChatModelForAccount(this.abort.signal)) || model;
+    } catch {
+      if (!model) {
+        try {
           const models = await listChatModels('', this.abort.signal);
           model = models[0]?.id || '';
+        } catch {
+          model = '';
         }
-        if (model) updateSettings({ chatModel: model });
-      } catch {
-        model = '';
       }
     }
     if (!model) {
@@ -346,7 +346,18 @@ export class AssistantController {
 
   private async maybeSpeak(text: string): Promise<void> {
     const settings = getSettings();
-    if (!settings.spokenReplies || !settings.ttsModel || this.stopped) return;
+    if (!settings.spokenReplies || this.stopped) return;
+    if (!settings.ttsModel || settings.ttsModel === 'builtin') {
+      try {
+        const { voiceEngine } = await import('./voice');
+        const spoken = await voiceEngine.speak(text.slice(0, 500));
+        if (spoken.ok && spoken.wav) this.browser.playAudio(spoken.wav, 'audio/wav');
+        else this.addStep('The spoken reply could not be played.');
+      } catch {
+        this.addStep('The spoken reply could not be played.');
+      }
+      return;
+    }
     try {
       const models = await listTtsModels('', this.abort?.signal);
       const chosen = models.find((item) => item.id === settings.ttsModel);

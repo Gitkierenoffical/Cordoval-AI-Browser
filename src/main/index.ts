@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BrowserController, installAppMenu } from './browser';
 import { clearKey, saveKey } from './keystore';
-import { listChatModels, listSttModels, listTtsModels, pickDefaultChatModel, testKey, transcribe, OpenRouterError } from './openrouter';
+import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, OpenRouterError } from './openrouter';
+import { builtinVoice, pcmFromWav, speechStats, voiceEngine } from './voice';
 import { assetsDir, isTestMode, userDataDir } from './paths';
 import { getSettings, loadStore, updateSettings } from './store';
 
@@ -107,8 +108,15 @@ function registerIpc(): void {
     return getSettings();
   }, true);
 
-  handle('key:save', (_e, payload) => {
+  handle('key:save', async (_e, payload) => {
     const result = saveKey(String(payload.key || ''));
+    if (result.ok) {
+      try {
+        await ensureChatModelForAccount();
+      } catch {
+        // The key can still be saved if the model list is unavailable.
+      }
+    }
     browser.publish();
     return result;
   }, true);
@@ -127,10 +135,9 @@ function registerIpc(): void {
 
   handle('models:chat', async (_e, payload) => {
     const models = await listChatModels(payload?.query || '');
-    if (!getSettings().chatModel && !payload?.query) {
+    if (!payload?.query) {
       try {
-        const chosen = await pickDefaultChatModel();
-        if (chosen) updateSettings({ chatModel: chosen });
+        await ensureChatModelForAccount();
       } catch {
         // The list can still be shown if a default cannot be chosen.
       }
@@ -156,7 +163,29 @@ function registerIpc(): void {
   }, true);
   handle('job:stop', () => {
     browser.stopEverything();
+    voiceEngine.cancel();
     return true;
+  }, true);
+
+  handle('voice:prepare', async () => {
+    if (!builtinVoice(getSettings().sttModel) && !builtinVoice(getSettings().ttsModel)) return { ok: true };
+    browser.voiceBusy = true;
+    browser.publish();
+    const result = await voiceEngine.prepare();
+    browser.voiceBusy = false;
+    browser.publish();
+    return result;
+  }, true);
+
+  handle('voice:notices', () => {
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const { join } = require('node:path') as typeof import('node:path');
+    const file = join(__dirname, '..', '..', 'THIRD_PARTY_NOTICES.txt');
+    try {
+      return readFileSync(file, 'utf8');
+    } catch {
+      return 'Third-party notices are not available in this build.';
+    }
   }, true);
 
   handle('voice:transcribe', async (_e, payload) => {
@@ -171,7 +200,24 @@ function registerIpc(): void {
       const settings = getSettings();
       browser.transcribeAbort?.abort();
       browser.transcribeAbort = new AbortController();
-      const result = await transcribe(settings.sttModel || 'openai/whisper-1', data, format, browser.transcribeAbort.signal);
+      if (builtinVoice(settings.sttModel)) {
+        const wav = Buffer.from(data, 'base64');
+        const pcm = format === 'wav' ? pcmFromWav(wav) : null;
+        if (!pcm) return { ok: false, message: 'The recording could not be read.' };
+        const stats = speechStats(pcm);
+        if (stats.seconds < 0.35) return { ok: false, message: 'That press was too short. Hold to talk, then release.' };
+        if (stats.rms < 0.012) return { ok: false, message: 'Nothing was heard. Try again and speak clearly.' };
+        browser.voiceBusy = true;
+        browser.publish();
+        const result = await voiceEngine.transcribe(pcm);
+        browser.voiceBusy = false;
+        browser.publish();
+        if (browser.transcribeAbort.signal.aborted) return { ok: false, message: 'Stopped.' };
+        if (!result.ok) return { ok: false, message: result.message || 'Speech could not be transcribed.' };
+        if (!result.text) return { ok: false, message: 'Nothing was heard. Try again and speak clearly.' };
+        return { ok: true, text: result.text };
+      }
+      const result = await transcribe(settings.sttModel, data, format, browser.transcribeAbort.signal);
       browser.assistant.addExternalCost(result.cost);
       return { ok: true, text: result.text, cost: result.cost };
     } catch (error) {
@@ -278,6 +324,7 @@ function registerIpc(): void {
       findMatches: browser.findMatches,
       jobRunning: browser.jobRunning,
       overlayOpen: browser.overlayVisible(),
+      lastSpokenBytes: browser.lastSpokenBytes,
       downloads: browser.downloads.map((item) => ({ filename: item.filename, state: item.state })),
     };
   }, true);

@@ -28,15 +28,28 @@ function headers(withAuth: boolean): Record<string, string> {
   return result;
 }
 
-function mapStatus(status: number, body: string): OpenRouterError {
+export function mapStatus(status: number, body: string, audio = false): OpenRouterError {
   if (status === 401 || status === 403) {
     return new OpenRouterError('bad-key', 'The OpenRouter key was refused. Check the key in Settings.');
   }
   if (status === 402) {
+    const lower = body.toLowerCase();
+    if (audio || lower.includes('audio') || lower.includes('0.50') || lower.includes('$0.50')) {
+      return new OpenRouterError(
+        'audio-credit',
+        'OpenRouter speech needs at least $0.50 of credit on the account. Built-in voice works without that credit.',
+      );
+    }
     return new OpenRouterError('no-credit', 'This OpenRouter account has no credit left.');
   }
   if (status === 429) {
     const lower = body.toLowerCase();
+    if (lower.includes('upstream_provider_shared_pool') || lower.includes('temporarily rate-limited upstream') || lower.includes('rate-limited upstream')) {
+      return new OpenRouterError(
+        'upstream-limit',
+        'This free model is temporarily busy at the provider. It is not your daily free limit.',
+      );
+    }
     if (lower.includes('free') && (lower.includes('limit') || lower.includes('daily') || lower.includes('quota'))) {
       return new OpenRouterError(
         'free-limit',
@@ -46,6 +59,27 @@ function mapStatus(status: number, body: string): OpenRouterError {
     return new OpenRouterError('rate-limit', 'OpenRouter asked the browser to slow down. Try again in a moment.');
   }
   return new OpenRouterError('provider', `OpenRouter returned an error (${status}). ${body.slice(0, 180)}`);
+}
+
+function retryAfterMs(response: Response): number {
+  const raw = response.headers.get('retry-after');
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds, 20) * 1000;
+  return 5000;
+}
+
+async function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(), ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(new OpenRouterError('stopped', 'Stopped.'));
+      },
+      { once: true },
+    );
+  });
 }
 
 async function request(path: string, init: RequestInit, withAuth: boolean, signal?: AbortSignal): Promise<Response> {
@@ -72,6 +106,19 @@ export async function testKey(signal?: AbortSignal): Promise<{ ok: boolean; mess
   return { ok: true, message: 'The key works.' };
 }
 
+export async function keyCredit(signal?: AbortSignal): Promise<'none' | 'ok' | 'unknown'> {
+  try {
+    const response = await request('/api/v1/key', { method: 'GET' }, true, signal);
+    if (!response.ok) return 'unknown';
+    const json = (await response.json()) as { data?: { is_free_tier?: boolean; limit_remaining?: number | null } };
+    if (json.data?.is_free_tier) return 'none';
+    if (json.data?.limit_remaining === 0) return 'none';
+    return 'ok';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function refuseLlama(model: string): void {
   if (mentionsLlama(model, model)) {
     throw new OpenRouterError('llama', 'Llama models are not used in Cordoval AI Browser.');
@@ -89,11 +136,26 @@ export async function listChatModels(query = '', signal?: AbortSignal): Promise<
   }));
 }
 
-export async function pickDefaultChatModel(): Promise<string> {
+export async function pickDefaultChatModel(preferFree = false): Promise<string> {
   const response = await request('/api/v1/models', { method: 'GET' }, false);
   if (!response.ok) throw mapStatus(response.status, await response.text());
   const json = (await response.json()) as { data?: RawModel[] };
-  return chooseDefaultModel(filterChatModels(json.data ?? [], false));
+  return chooseDefaultModel(filterChatModels(json.data ?? [], false), preferFree);
+}
+
+export async function ensureChatModelForAccount(signal?: AbortSignal): Promise<string> {
+  const { getSettings, updateSettings } = await import('./store');
+  const credit = await keyCredit(signal);
+  let current = getSettings().chatModel;
+  if (current.toLowerCase().includes('llama')) {
+    updateSettings({ chatModel: '' });
+    current = '';
+  }
+  const currentIsFree = current.endsWith(':free');
+  if (current && (credit !== 'none' || currentIsFree)) return current;
+  const chosen = await pickDefaultChatModel(credit === 'none');
+  if (chosen) updateSettings({ chatModel: chosen });
+  return chosen || current;
 }
 
 export async function listSttModels(query = '', signal?: AbortSignal): Promise<ModelChoice[]> {
@@ -147,6 +209,8 @@ export interface ChatMessage {
   content: string | null;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
+  reasoning?: unknown;
+  reasoning_details?: unknown;
 }
 
 export interface ToolCall {
@@ -167,28 +231,49 @@ export async function chat(
   signal: AbortSignal,
 ): Promise<ChatResult> {
   refuseLlama(model);
-  const response = await request(
-    '/api/v1/chat/completions',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        model,
-        messages,
-        tools,
-        tool_choice: 'auto',
-      }),
-    },
-    true,
-    signal,
-  );
-  const text = await response.text();
-  if (!response.ok) throw mapStatus(response.status, text);
+  let response: Response | null = null;
+  let text = '';
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    response = await request(
+      '/api/v1/chat/completions',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          model,
+          messages,
+          tools,
+          tool_choice: 'auto',
+        }),
+      },
+      true,
+      signal,
+    );
+    text = await response.text();
+    if (response.ok) break;
+    const mapped = mapStatus(response.status, text);
+    if (mapped.code !== 'upstream-limit' || attempt === 3) {
+      if (mapped.code === 'upstream-limit') {
+        throw new OpenRouterError(
+          'upstream-limit',
+          'This free model is still busy at the provider. It is not your daily free limit. Choose another free model and try again.',
+        );
+      }
+      throw mapped;
+    }
+    await waitForRetry(retryAfterMs(response), signal);
+  }
+  if (!response?.ok) throw mapStatus(response?.status || 500, text);
   const json = JSON.parse(text) as {
     choices?: { message?: ChatMessage }[];
     usage?: Record<string, unknown>;
   };
-  const message = json.choices?.[0]?.message;
-  if (!message) throw new OpenRouterError('provider', 'The model returned an empty reply.');
+  const raw = json.choices?.[0]?.message;
+  if (!raw) throw new OpenRouterError('provider', 'The model returned an empty reply.');
+  const message: ChatMessage = {
+    role: 'assistant',
+    content: typeof raw.content === 'string' ? raw.content : null,
+    tool_calls: raw.tool_calls,
+  };
   return { message, cost: readCost(json.usage) };
 }
 
@@ -212,7 +297,7 @@ export async function transcribe(
     signal,
   );
   const text = await response.text();
-  if (!response.ok) throw mapStatus(response.status, text);
+  if (!response.ok) throw mapStatus(response.status, text, true);
   const json = JSON.parse(text) as { text?: string; usage?: Record<string, unknown> };
   return { text: json.text || '', cost: readCost(json.usage) };
 }
@@ -237,7 +322,7 @@ export async function speak(
     true,
     signal,
   );
-  if (!response.ok) throw mapStatus(response.status, await response.text());
+  if (!response.ok) throw mapStatus(response.status, await response.text(), true);
   let audio = Buffer.from(await response.arrayBuffer());
   if (format === 'pcm') audio = pcmToWav(audio);
   const headerCost = response.headers.get('x-usage-cost') || response.headers.get('x-openrouter-cost');
