@@ -6,14 +6,15 @@ Approval is decided in the main process at the moment of action, using the real 
 
 A control keeps the same id from the moment the page is read until the action. Checking whether the page changed does not renumber controls. The page check covers the address, title, visible text, and form values, including hidden fields.
 
-Clearly harmless controls do not ask: expand, next page, tabs, close, plain links, opening a tab, and running a search. Sending, buying, deleting, submitting and signing in always ask. A control with no readable name, or a name the browser does not recognise, still asks.
+Clearly harmless controls do not ask: expand, next page, tabs, close, plain links, opening a tab, and running a search. Typing into an ordinary field, and clicking a field to fill it, do not ask. Sending, buying, deleting, submitting and signing in ask once, at that action. A control with no readable name, or a name the browser does not recognise, still asks. If you refuse an action, the assistant is told. If it tries that same action again, the job stops.
 
 While a job is running, the browser tells page traffic apart like this:
 
 - A GET or HEAD request is allowed, unless it resolves to a private address the user did not open.
 - A CSP report, or a request to a known analytics or telemetry address, is treated as traffic the page sends by itself and is allowed.
-- Any other non-GET request is allowed when it happens with no recent assistant click, typing or Enter. That covers a busy page that posts in the background while the assistant is only reading.
-- A non-GET request that follows an assistant action is held. If that action was approved, the one matching request is allowed once. The match is the method and the full destination, including the query, when the form names them. When a scripted button does not name a destination, the next request with that method is allowed once. Any other state-changing request in that short window asks.
+- A page beacon, or a fetch or XHR the page sends by itself, is allowed. That includes background analytics after the assistant has typed or used a harmless control.
+- A non-GET navigation that follows a recent assistant click, typing or Enter is held, because it may be a form submission. If that action was approved, the one matching request is allowed once.
+- A fetch or XHR is held only after the assistant clicks a link, or a control that needed approval. If that action was approved, the one matching request is allowed once. The match is the method and the full destination, including the query, when the form names them. When a scripted button does not name a destination, the next request with that method is allowed once. Any other held request in that short window asks.
 
 This can miss a few things:
 

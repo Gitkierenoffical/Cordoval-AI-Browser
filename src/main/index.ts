@@ -341,6 +341,7 @@ function registerIpc(): void {
       envBase: process.env.CORDOVAL_OPENROUTER_BASE || '',
       zoom: browser.activeTab()?.zoom || browser.zoom,
       findMatches: browser.findMatches,
+      findActive: browser.findActive,
       jobRunning: browser.jobRunning,
       overlayOpen: browser.overlayVisible(),
       lastSpokenBytes: browser.lastSpokenBytes,

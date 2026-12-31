@@ -67,6 +67,8 @@ export class BrowserController {
   micActive = false;
   findOpen = false;
   findMatches = 0;
+  findActive = 0;
+  findQuery = '';
   chromePanelOpen = false;
   zoom = 1;
   approvedNetwork: { url: string; method: string; bind: 'exact' | 'next'; until: number } | null = null;
@@ -178,8 +180,13 @@ export class BrowserController {
     }
   }
 
-  noteAssistantAction(): void {
+  watchScriptedClick = false;
+  agentPageUrl = '';
+
+  noteAssistantAction(watchFetch = false): void {
     this.assistantActionUntil = Date.now() + 8000;
+    this.agentPageUrl = this.activeUrl();
+    this.watchScriptedClick = watchFetch;
   }
 
   noteApprovedNetwork(url: string, method: string, bind: 'exact' | 'next' = 'exact'): void {
@@ -223,6 +230,8 @@ export class BrowserController {
     this.jobRunning = false;
     this.approvedNetwork = null;
     this.assistantActionUntil = 0;
+    this.watchScriptedClick = false;
+    this.agentPageUrl = '';
     for (const [id, waiter] of this.overlayWaiters) {
       waiter('deny');
       this.overlayWaiters.delete(id);
@@ -356,8 +365,9 @@ export class BrowserController {
           finish(true);
           return;
         }
-        const watched = ['mainFrame', 'subFrame', 'xhr', 'fetch', 'ping', 'cspReport', 'other'];
-        if (method !== 'GET' && method !== 'HEAD' && watched.includes(details.resourceType)) {
+        const navigation = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+        const scriptedFetch = this.watchScriptedClick && (details.resourceType === 'xhr' || details.resourceType === 'fetch' || details.resourceType === 'other');
+        if (method !== 'GET' && method !== 'HEAD' && (navigation || scriptedFetch)) {
           if (isTelemetryRequest(details.url, details.resourceType)) {
             finish(true);
             return;
@@ -367,6 +377,10 @@ export class BrowserController {
             return;
           }
           if (Date.now() > this.assistantActionUntil) {
+            finish(true);
+            return;
+          }
+          if (scriptedFetch && this.agentPageUrl && this.activeUrl() !== this.agentPageUrl) {
             finish(true);
             return;
           }
@@ -499,7 +513,7 @@ export class BrowserController {
       kind: 'approval',
       title: 'Approval needed',
       body: approval.reason,
-      detail: `Site: ${approval.site}\nAction: ${approval.action}\nData:\n${approval.data}`,
+      detail: [`Site: ${approval.site}`, `Action: ${approval.action}`, approval.data.trim() ? approval.data.trim() : ''].filter(Boolean).join('\n'),
       confirmLabel: 'Yes, do this once',
       cancelLabel: 'No',
       approval,
@@ -629,6 +643,7 @@ export class BrowserController {
       void this.checkSignInBlock(tab);
     });
     contents.on('did-navigate', (_e, url) => {
+      this.watchScriptedClick = false;
       tab.url = url.includes('newtab.html') ? 'cordoval://newtab/' : url;
       if (!tab.url.startsWith('cordoval://')) {
         addHistory({ id: randomUUID(), title: contents.getTitle() || url, url: tab.url, visitedAt: Date.now() });
@@ -656,6 +671,8 @@ export class BrowserController {
     contents.setZoomFactor(tab.zoom);
     contents.on('found-in-page', (_event, result) => {
       this.findMatches = result.matches;
+      this.findActive = result.activeMatchOrdinal;
+      this.publish();
     });
   }
 
@@ -830,9 +847,15 @@ export class BrowserController {
     if (!contents) return;
     if (!query) {
       contents.stopFindInPage('clearSelection');
+      this.findQuery = '';
+      this.findMatches = 0;
+      this.findActive = 0;
+      this.publish();
       return;
     }
-    contents.findInPage(query, { forward, findNext: true });
+    const findNext = query === this.findQuery && this.findMatches > 0;
+    this.findQuery = query;
+    contents.findInPage(query, { forward, findNext });
   }
 
   noteFindResult(matches: number): void {
@@ -892,6 +915,8 @@ export class BrowserController {
       pendingApproval: this.currentApproval,
       jobs: getJobs(),
       findOpen: this.findOpen,
+      findMatches: this.findMatches,
+      findActive: this.findActive,
       zoom: this.activeTab()?.zoom || this.zoom,
       platform: process.platform,
       material: this.material,

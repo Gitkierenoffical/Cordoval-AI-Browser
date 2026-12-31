@@ -101,6 +101,15 @@ export function isTelemetryRequest(raw: string, resourceType: string): boolean {
   }
 }
 
+function isFormField(element: ElementSnapshot | null): boolean {
+  if (!element) return false;
+  const tag = (element.tag || '').toLowerCase();
+  const type = (element.type || '').toLowerCase();
+  if (tag === 'textarea' || tag === 'select') return true;
+  if (tag !== 'input') return false;
+  return !['submit', 'button', 'image', 'file', 'reset', 'hidden'].includes(type);
+}
+
 function plainNavigation(element: ElementSnapshot | null): boolean {
   if (!element) return false;
   const tag = (element.tag || '').toLowerCase();
@@ -134,6 +143,26 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
       reason: 'The assistant never types into password, one-time code or card fields. Please type that yourself.',
       actionLabel: 'Type into a sensitive field',
       dataSummary: 'Hidden',
+    };
+  }
+
+  if (snapshot.kind === 'type') {
+    return {
+      needsApproval: false,
+      blocked: false,
+      reason: '',
+      actionLabel: 'type',
+      dataSummary: '',
+    };
+  }
+
+  if (snapshot.kind === 'click' && isFormField(element) && !RISKY_WORDS.test(`${element?.text || ''} ${element?.label || ''}`)) {
+    return {
+      needsApproval: false,
+      blocked: false,
+      reason: '',
+      actionLabel: 'click',
+      dataSummary: '',
     };
   }
 
@@ -225,7 +254,6 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
   const mailto = href.toLowerCase().startsWith('mailto:');
   const external = href !== '' && !href.startsWith('http:') && !href.startsWith('https:') && !href.startsWith('#') && !href.startsWith('/');
   const paymentField = element ? isSensitiveField(element) && snapshot.kind !== 'type' : false;
-  const nonGet = method !== '' && method !== 'get';
   const unclear = Boolean(snapshot.uncertain || element?.uncertain || (snapshot.kind === 'click' && !plainNavigation(element) && !harmless && !scripted && tag !== 'a'));
 
   if (unclear && (snapshot.kind === 'click' || snapshot.kind === 'key')) {
@@ -238,24 +266,30 @@ export function decideApproval(snapshot: ActionSnapshot): ApprovalDecision {
     };
   }
 
-  if (formSubmit || scripted || riskyControl || mailto || external || paymentField || nonGet || modelRaised) {
+  if (formSubmit || scripted || riskyControl || mailto || external || paymentField || modelRaised) {
+    const destination = element?.formAction || snapshot.url;
     const dataBits = [
-      `Site: ${site}`,
       element?.formAction ? `Form action: ${element.formAction}` : '',
       method ? `Method: ${method.toUpperCase()}` : '',
-      snapshot.typedText ? `Text: ${snapshot.typedText}` : '',
       snapshot.formValues ? `Values:\n${snapshot.formValues}` : '',
       href ? `Link: ${href}` : '',
       text.trim() ? `Control: ${text.trim()}` : '',
     ].filter(Boolean);
+    const actionLabel = formSubmit
+      ? `Submit form to ${siteOf(destination)}`
+      : riskyControl
+        ? `${text.trim() || 'Use a sensitive control'} on ${site}`
+        : scripted
+          ? `Use ${text.trim() || 'a control'} on ${site}`
+          : `Continue on ${site}`;
     return {
       needsApproval: true,
       blocked: false,
       reason: modelRaised && !(formSubmit || riskyControl || scripted)
         ? 'The assistant described this as a sensitive action.'
         : 'This may send, buy, delete, submit or sign in.',
-      actionLabel: formSubmit ? 'Submit a form' : riskyControl ? 'Use a sensitive control' : 'Continue with a sensitive action',
-      dataSummary: dataBits.join('\n') || snapshot.url,
+      actionLabel,
+      dataSummary: dataBits.join('\n'),
     };
   }
 

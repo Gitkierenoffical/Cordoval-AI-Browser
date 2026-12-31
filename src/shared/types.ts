@@ -108,6 +108,8 @@ export interface PublicState {
   pendingApproval: ApprovalRequest | null;
   jobs: JobRecord[];
   findOpen: boolean;
+  findMatches: number;
+  findActive: number;
   zoom: number;
   platform: string;
   material: 'acrylic' | 'mica' | 'fallback';
