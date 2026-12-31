@@ -37,7 +37,7 @@ import {
   setBookmarks,
   updateSettings,
 } from './store';
-import { hasStoredKey, keyStorageMode, loadKey } from './keystore';
+import { encryptionAvailable, hasStoredKey, keyStorageMode, loadKey } from './keystore';
 
 const TITLE = 46;
 const TABS = 50;
@@ -922,6 +922,7 @@ export class BrowserController {
       settings: getSettings(),
       hasKey: hasStoredKey() || Boolean(loadKey()),
       keyStorage: keyStorageMode(),
+      encryptionAvailable: encryptionAvailable(),
       assistantState: this.assistant.state,
       assistantOpen: getSettings().assistantOpen,
       micActive: this.micActive,

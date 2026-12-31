@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BrowserController, installAppMenu } from './browser';
-import { clearKey, saveKey } from './keystore';
+import { clearKey, saveKey, setKeyRemembered } from './keystore';
 import { chooseSpeechFormat } from '../shared/logic/speech';
 import { ensureChatModelForAccount, listChatModels, listSttModels, listTtsModels, testKey, transcribe, speak as openRouterSpeak, OpenRouterError } from './openrouter';
 import { builtinVoice, pcmFromWav, speechStats, voiceEngine } from './voice';
@@ -43,6 +43,7 @@ app.setPath('userData', userDataDir());
 
 app.whenReady().then(async () => {
   loadStore();
+  if (!getSettings().rememberKey) setKeyRemembered(false);
   installAppMenu();
   protocol.handle('cordoval', (request) => {
     const url = new URL(request.url);
@@ -99,7 +100,11 @@ function registerIpc(): void {
   handle('find:query', (_e, payload) => browser.find(String(payload.query || ''), payload.forward !== false), true);
   handle('zoom:set', (_e, payload) => browser.setZoom(Number(payload.zoom)), true);
   handle('settings:update', (_e, payload) => {
-    updateSettings(payload || {});
+    const previousRemember = getSettings().rememberKey;
+    const updated = updateSettings(payload || {});
+    if (payload && 'rememberKey' in payload && updated.rememberKey !== previousRemember) {
+      setKeyRemembered(updated.rememberKey);
+    }
     if (payload?.appearance) {
       const { nativeTheme } = require('electron');
       nativeTheme.themeSource = payload.appearance;
@@ -110,7 +115,8 @@ function registerIpc(): void {
   }, true);
 
   handle('key:save', async (_e, payload) => {
-    const result = saveKey(String(payload.key || ''));
+    const remember = payload?.remember === undefined ? getSettings().rememberKey : Boolean(payload.remember);
+    const result = saveKey(String(payload.key || ''), remember);
     if (result.ok) {
       try {
         await ensureChatModelForAccount();

@@ -681,6 +681,8 @@ html[data-theme="dark"] .settings-section select {
   color: var(--muted);
   font-size: 13px;
 }
+.key-remember-row { margin: 10px 0 0; }
+#key-status { color: var(--muted); font-size: 13px; margin: 8px 0 10px; }
 .switch-row {
   display: flex;
   align-items: center;

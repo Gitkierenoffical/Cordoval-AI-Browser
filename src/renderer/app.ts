@@ -62,6 +62,13 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function keyStatusText(snapshot: any = state): string {
+  if (!snapshot?.hasKey) return 'No key set.';
+  if (snapshot.keyStorage === 'encrypted') return 'Saved and encrypted on this computer.';
+  if (snapshot.keyStorage === 'memory') return 'Kept for this session only.';
+  return 'No key set.';
+}
+
 function inlineMarkdown(text: string): string {
   return text
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -584,7 +591,19 @@ function renderPanel(): void {
             <button type="button" id="test-key">Test key</button>
             <button type="button" id="clear-key">Remove key</button>
           </div>
-          <p id="key-status">${state.keyStorage === 'memory' ? 'Secure encryption is not available, so the key is kept in memory for this session only.' : ''}</p>
+          <div class="switch-row key-remember-row">
+            <label id="remember-key-label" for="remember-key">Remember my key</label>
+            <label class="switch">
+              <input id="remember-key" type="checkbox" aria-labelledby="remember-key-label" ${state.settings.rememberKey ? 'checked' : ''}/>
+              <span></span>
+            </label>
+          </div>
+          ${
+            state.encryptionAvailable
+              ? ''
+              : '<p id="encryption-note" class="note">Secure OS encryption is not available on this computer, so the key is kept for this session only.</p>'
+          }
+          <p id="key-status">${escapeHtml(keyStatusText(state))}</p>
           <label class="field" for="model-search">Search models
             <input id="model-search" placeholder="Search models" />
           </label>
@@ -668,7 +687,8 @@ function renderPanel(): void {
     void fillModels();
     document.getElementById('save-key')?.addEventListener('click', async () => {
       const key = (document.getElementById('key') as HTMLInputElement).value;
-      const result = await api.invoke('key:save', { key });
+      const remember = (document.getElementById('remember-key') as HTMLInputElement).checked;
+      const result = await api.invoke('key:save', { key, remember });
       (document.getElementById('key-status') as HTMLElement).textContent = result.message;
       (document.getElementById('key') as HTMLInputElement).value = '';
       void fillModels();
@@ -677,7 +697,24 @@ function renderPanel(): void {
       const result = await api.invoke('key:test');
       (document.getElementById('key-status') as HTMLElement).textContent = result.message;
     });
-    document.getElementById('clear-key')?.addEventListener('click', () => api.invoke('key:clear'));
+    document.getElementById('clear-key')?.addEventListener('click', async () => {
+      await api.invoke('key:clear');
+      const status = document.getElementById('key-status');
+      if (status) status.textContent = 'No key set.';
+    });
+    document.getElementById('remember-key')?.addEventListener('change', async (event) => {
+      const remember = (event.currentTarget as HTMLInputElement).checked;
+      await api.invoke('settings:update', { rememberKey: remember });
+      const latest = await api.invoke('state:get');
+      if (state && latest) {
+        state.settings = latest.settings;
+        state.keyStorage = latest.keyStorage;
+        state.hasKey = latest.hasKey;
+        state.encryptionAvailable = latest.encryptionAvailable;
+      }
+      const status = document.getElementById('key-status');
+      if (status) status.textContent = keyStatusText(latest);
+    });
     document.getElementById('save-settings')?.addEventListener('click', async () => {
       const handsFree = (document.getElementById('hands-free') as HTMLInputElement).checked;
       lastHandsFreeSetting = handsFree;
@@ -691,6 +728,7 @@ function renderPanel(): void {
         stepLimit: Number((document.getElementById('steps-limit') as HTMLInputElement).value),
         appearance: (document.getElementById('appearance') as HTMLSelectElement).value,
         spokenReplies: (document.getElementById('spoken') as HTMLInputElement).checked,
+        rememberKey: (document.getElementById('remember-key') as HTMLInputElement).checked,
         handsFree,
       });
       applyHandsFreeLocal(handsFree);

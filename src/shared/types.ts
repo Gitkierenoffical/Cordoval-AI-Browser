@@ -92,6 +92,7 @@ export interface Settings {
   assistantOpen: boolean;
   firstUseAccepted: boolean;
   pushToTalkToggle: boolean;
+  rememberKey: boolean;
 }
 
 export interface PublicState {
@@ -103,6 +104,7 @@ export interface PublicState {
   settings: Settings;
   hasKey: boolean;
   keyStorage: 'encrypted' | 'memory' | 'none';
+  encryptionAvailable: boolean;
   assistantState: AssistantState;
   assistantOpen: boolean;
   micActive: boolean;
@@ -168,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistantOpen: true,
   firstUseAccepted: false,
   pushToTalkToggle: false,
+  rememberKey: true,
 };
 
 export const APP_NAME = 'Cordoval AI Browser';

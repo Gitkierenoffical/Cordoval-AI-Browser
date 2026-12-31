@@ -49,6 +49,7 @@ export function loadStore(): void {
   if (!state.settings.ttsModel) state.settings.ttsModel = 'builtin';
   if (!state.settings.ttsVoice) state.settings.ttsVoice = DEFAULT_SETTINGS.ttsVoice;
   state.settings.handsFree = Boolean(state.settings.handsFree);
+  state.settings.rememberKey = state.settings.rememberKey !== false;
   if (!Number.isFinite(state.settings.ttsSpeed)) state.settings.ttsSpeed = DEFAULT_SETTINGS.ttsSpeed;
   state.settings.ttsSpeed = Math.min(1.5, Math.max(0.7, state.settings.ttsSpeed));
   state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
@@ -67,6 +68,7 @@ export function updateSettings(patch: Partial<Settings>): Settings {
     if (typeof value === 'string' && value.toLowerCase().includes('llama')) delete next[key];
   }
   if ('handsFree' in next) next.handsFree = Boolean(next.handsFree);
+  if ('rememberKey' in next) next.rememberKey = next.rememberKey !== false;
   state.settings = { ...state.settings, ...next };
   writeJson('settings.json', state.settings);
   return state.settings;
