@@ -111,6 +111,7 @@ export interface PublicState {
   zoom: number;
   platform: string;
   material: 'acrylic' | 'mica' | 'fallback';
+  voiceBusy: boolean;
 }
 
 export interface ApprovalRequest {
@@ -152,8 +153,8 @@ export const DEFAULT_SETTINGS: Settings = {
   appearance: 'system',
   spokenReplies: true,
   chatModel: '',
-  sttModel: 'openai/whisper-1',
-  ttsModel: '',
+  sttModel: 'builtin',
+  ttsModel: 'builtin',
   ttsVoice: '',
   spendingLimitUsd: 1,
   stepLimit: 25,

@@ -73,6 +73,7 @@ export class BrowserController {
   overlayBusy = false;
   speechStop = 0;
   transcribeAbort: AbortController | null = null;
+  voiceBusy = false;
   overlayEpoch = 0;
   material: 'acrylic' | 'mica' | 'fallback' = 'fallback';
   overlayWaiters = new Map<string, (value: string) => void>();
@@ -212,6 +213,7 @@ export class BrowserController {
     this.window?.webContents.send('audio:stop');
     this.transcribeAbort?.abort();
     this.transcribeAbort = null;
+    this.voiceBusy = false;
     this.activeTab()?.view.webContents.stop();
     this.publish();
   }
@@ -414,8 +416,9 @@ export class BrowserController {
       const tab = this.activeTab();
       if (tab && !tab.url.startsWith('cordoval://') && !tab.url.includes('newtab.html')) {
         try {
-          const image = await tab.view.webContents.capturePage();
-          payload = { ...payload, still: image.toDataURL() };
+          let image = await tab.view.webContents.capturePage();
+          if (image.isEmpty() && this.window) image = await this.window.webContents.capturePage();
+          if (!image.isEmpty()) payload = { ...payload, still: image.toDataURL() };
         } catch {
           // The page may already have gone.
         }
@@ -792,7 +795,10 @@ export class BrowserController {
     this.publish();
   }
 
+  lastSpokenBytes = 0;
+
   playAudio(audio: Buffer, mime: string): void {
+    this.lastSpokenBytes = audio.length;
     this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64') });
   }
 
@@ -834,6 +840,7 @@ export class BrowserController {
       zoom: this.activeTab()?.zoom || this.zoom,
       platform: process.platform,
       material: this.material,
+      voiceBusy: this.voiceBusy,
     };
   }
 

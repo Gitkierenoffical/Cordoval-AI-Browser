@@ -45,6 +45,8 @@ export function loadStore(): void {
   for (const key of ['chatModel', 'sttModel', 'ttsModel'] as const) {
     if (state.settings[key].toLowerCase().includes('llama')) state.settings[key] = '';
   }
+  if (!state.settings.sttModel || state.settings.sttModel === 'openai/whisper-1') state.settings.sttModel = 'builtin';
+  if (!state.settings.ttsModel) state.settings.ttsModel = 'builtin';
   state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
   state.history = readJson<HistoryEntry[]>('history.json', []);
   state.jobs = readJson<JobRecord[]>('jobs.json', []);

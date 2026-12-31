@@ -18,7 +18,7 @@ Download the zip from the pre-release, unpack it, and open `Cordoval AI Browser.
 ## First use
 
 1. Open Cordoval AI Browser.
-2. Read the notice. Voice recordings and the content of pages the assistant works on are sent to OpenRouter and the AI provider you choose.
+2. Read the notice. With built-in voice, recordings stay on this computer. What you said, as text, and the content of pages the assistant works on are sent to OpenRouter and the AI provider you choose.
 3. Open Settings, paste your OpenRouter key, test it, and choose a model.
 4. Hold **Hold to talk**, or type a request, then send it.
 
@@ -30,6 +30,9 @@ The microphone is only on while you hold or toggle talk. There is no always-on l
 - Your key and your data stay on your computer.
 - The key is encrypted with the operating system store when that is available. If it is not, the key is kept in memory for the session only.
 - Backup and Load never include the key.
+- Built-in speech recognition and the British spoken voice run on this computer. Recordings are not sent away. The recognised text and page content still go to OpenRouter and the chosen AI provider.
+- OpenRouter speech is optional, paid, and needs credit. Free OpenRouter speech needs at least $0.50 of balance.
+- Third-party notices are in Settings and in THIRD_PARTY_NOTICES.txt.
 
 ## Develop
 
@@ -45,7 +48,7 @@ Live smoke test, off by default:
 CORDOVAL_LIVE_SMOKE=1 OPENROUTER_API_KEY=your-key npm run smoke:live
 ```
 
-See [docs/SIGN_IN_TESTS.md](docs/SIGN_IN_TESTS.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/LIVE_SMOKE.md](docs/LIVE_SMOKE.md).
+See [docs/SIGN_IN_TESTS.md](docs/SIGN_IN_TESTS.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/LIVE_SMOKE.md](docs/LIVE_SMOKE.md) and [docs/VOICE.md](docs/VOICE.md).
 
 ## Contact
 
