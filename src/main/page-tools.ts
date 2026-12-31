@@ -22,6 +22,42 @@ const FINDER = `
   };
 `;
 
+const LABELLER = `
+  const labelFor = (el) => {
+    const bits = [];
+    const root = el.getRootNode ? el.getRootNode() : document;
+    const scope = root.querySelector ? root : document;
+    if (el.id) {
+      const label = scope.querySelector('label[for="' + CSS.escape(el.id) + '"]')
+        || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (label) bits.push(label.innerText || '');
+    }
+    const parent = el.closest('label');
+    if (parent) bits.push(parent.innerText || '');
+    const labelled = el.getAttribute('aria-labelledby');
+    if (labelled) {
+      for (const id of labelled.split(/\\s+/)) {
+        const node = scope.getElementById ? scope.getElementById(id) : document.getElementById(id);
+        if (node) bits.push(node.innerText || '');
+      }
+    }
+    bits.push(el.getAttribute('aria-label') || '');
+    return bits.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 160);
+  };
+`;
+
+const FORM_PRINT = `
+  const formPrint = () => Array.from(document.forms).map((form) => {
+    const values = Array.from(form.elements).map((field) => {
+      const type = ((field.getAttribute && field.getAttribute('type')) || '').toLowerCase();
+      const name = (field.getAttribute && (field.getAttribute('name') || field.id)) || '';
+      const value = field.value == null ? '' : String(field.value);
+      return type + ':' + name + '=' + value;
+    }).join('&');
+    return (form.action || '') + ' ' + (form.method || 'get') + ' ' + values;
+  }).join('|');
+`;
+
 function guarded(id: string, body: string): string {
   if (!validControlId(id)) {
     return `(() => ({ ok: false, reason: 'bad-id' }))()`;
@@ -29,43 +65,33 @@ function guarded(id: string, body: string): string {
   return `(() => { const data = ${scriptData({ id })}; ${FINDER} ${body} })()`;
 }
 
-export function snapshotScript(start: number): string {
+export function snapshotScript(frameIndex: number): string {
+  const frame = Math.max(0, Math.min(8, Number(frameIndex) || 0));
   return `(() => {
-    const start = ${Number(start) || 0};
-    let n = start;
+    const frame = ${frame};
+    const base = frame * 1000;
+    const ceiling = base + 999;
     const visible = (el) => {
       const style = window.getComputedStyle(el);
       const rect = el.getBoundingClientRect();
       return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
     };
-    const labelFor = (el) => {
-      const bits = [];
-      const root = el.getRootNode ? el.getRootNode() : document;
-      if (el.id) {
-        const label = (root.querySelector ? root : document).querySelector('label[for="' + CSS.escape(el.id) + '"]')
-          || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-        if (label) bits.push(label.innerText || '');
-      }
-      const parent = el.closest('label');
-      if (parent) bits.push(parent.innerText || '');
-      const labelled = el.getAttribute('aria-labelledby');
-      if (labelled) {
-        for (const id of labelled.split(/\\s+/)) {
-          const node = document.getElementById(id);
-          if (node) bits.push(node.innerText || '');
-        }
-      }
-      bits.push(el.getAttribute('aria-label') || '');
-      return bits.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 160);
-    };
+    ${LABELLER}
+    ${FORM_PRINT}
+    if (!window.__cordovalSeq || window.__cordovalSeq < base) window.__cordovalSeq = base;
     const items = [];
     const visit = (root) => {
-      const nodes = Array.from(root.querySelectorAll('a, button, input, textarea, select, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"], [onclick]'));
+      const nodes = Array.from(root.querySelectorAll('a, button, input, textarea, select, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [contenteditable="true"], [onclick]'));
       for (const el of nodes) {
         if (!visible(el)) continue;
-        n += 1;
-        const id = 'c' + n;
-        el.setAttribute('data-cordoval-id', id);
+        const existing = el.getAttribute('data-cordoval-id') || '';
+        let id = /^c[1-9]\\d{0,3}$/.test(existing) ? existing : '';
+        if (!id) {
+          window.__cordovalSeq += 1;
+          if (window.__cordovalSeq > ceiling) continue;
+          id = 'c' + window.__cordovalSeq;
+          el.setAttribute('data-cordoval-id', id);
+        }
         const tag = el.tagName.toLowerCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
         const label = labelFor(el);
@@ -93,14 +119,13 @@ export function snapshotScript(start: number): string {
     };
     visit(document);
     const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 8000);
-    const forms = Array.from(document.forms).map((form) => (form.action || '') + ' ' + (form.method || 'get')).join('|');
     return {
       title: document.title || '',
       url: location.href,
       text: bodyText,
-      fingerprint: location.href + '|' + document.title + '|' + bodyText + '|' + forms,
+      fingerprint: location.href + '|' + document.title + '|' + bodyText + '|' + formPrint(),
       elements: items,
-      next: n,
+      next: window.__cordovalSeq,
     };
   })()`;
 }
@@ -139,17 +164,10 @@ export function inspectScript(id: string): string {
   return guarded(id, `
     const el = findControl(data.id);
     if (!el) return null;
+    ${LABELLER}
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
-    let label = el.getAttribute('aria-label') || '';
-    const root = el.getRootNode ? el.getRootNode() : document;
-    if (el.id) {
-      const node = (root.querySelector ? root : document).querySelector('label[for="' + CSS.escape(el.id) + '"]')
-        || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (node) label = ((node.innerText || '') + ' ' + label).trim();
-    }
-    const parent = el.closest('label');
-    if (parent) label = ((parent.innerText || '') + ' ' + label).trim();
+    const label = labelFor(el);
     return {
       tag, type,
       name: el.getAttribute('name') || '',
@@ -210,13 +228,20 @@ export function formValuesScript(id: string): string {
     for (const field of Array.from(form.elements)) {
       const type = ((field.getAttribute && field.getAttribute('type')) || '').toLowerCase();
       const name = field.getAttribute && (field.getAttribute('name') || field.id || field.getAttribute('aria-label') || '');
-      if (!name || type === 'submit' || type === 'button' || type === 'image' || type === 'hidden' || type === 'reset') continue;
+      if (!name || type === 'submit' || type === 'button' || type === 'image' || type === 'reset') continue;
       let label = '';
       if (field.id) {
         const node = document.querySelector('label[for="' + CSS.escape(field.id) + '"]');
         if (node) label = node.innerText || '';
       }
-      if (type === 'password' || /password|one-time|otp|card|cvc|cvv/i.test(name + ' ' + label + ' ' + (field.getAttribute('autocomplete') || ''))) {
+      const labelled = field.getAttribute && field.getAttribute('aria-labelledby');
+      if (labelled) {
+        for (const id of labelled.split(/\\s+/)) {
+          const node = document.getElementById(id);
+          if (node) label += ' ' + (node.innerText || '');
+        }
+      }
+      if (type === 'password' || type === 'hidden' || /password|one-time|otp|card|cvc|cvv/i.test(name + ' ' + label + ' ' + (field.getAttribute('autocomplete') || ''))) {
         lines.push(name + ': hidden');
         continue;
       }
@@ -232,15 +257,8 @@ export const PAGE_SNAPSHOT_SCRIPT = snapshotScript(0);
 
 export function fingerprintScript(): string {
   return `(() => {
+    ${FORM_PRINT}
     const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
-    const forms = Array.from(document.forms).map((form) => {
-      const values = Array.from(form.elements).map((field) => {
-        const type = ((field.getAttribute && field.getAttribute('type')) || '').toLowerCase();
-        if (type === 'password' || type === 'hidden') return type;
-        return (field.getAttribute('name') || field.id || '') + '=' + (field.value || '');
-      }).join('&');
-      return (form.action || '') + ' ' + (form.method || 'get') + ' ' + values;
-    }).join('|');
-    return location.href + '|' + document.title + '|' + text + '|' + forms;
+    return location.href + '|' + document.title + '|' + text + '|' + formPrint();
   })()`;
 }

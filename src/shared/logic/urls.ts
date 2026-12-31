@@ -69,7 +69,7 @@ export function isPrivateAddress(address: string): boolean {
 }
 
 export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
   if (!host) return false;
   if (PRIVATE_HOSTS.has(host) || host.endsWith('.localhost') || host.endsWith('.local')) return true;
   if (host.includes(':') || /^\d/.test(host) || host.startsWith('0x')) return isPrivateAddress(host);

@@ -224,6 +224,10 @@ export class AssistantController {
       cost: emptyCost(),
     };
     this.currentJob = job;
+    if (this.pendingVoiceCost) {
+      job.cost = addCost(job.cost, this.pendingVoiceCost);
+      this.pendingVoiceCost = null;
+    }
     this.addStep('Starting the job.');
     this.setState('thinking');
 
@@ -321,8 +325,13 @@ export class AssistantController {
     this.browser.publish();
   }
 
+  pendingVoiceCost: CostRecord | null = null;
+
   addExternalCost(cost: CostRecord): void {
-    if (!this.currentJob) return;
+    if (!this.currentJob || this.currentJob.status !== 'running') {
+      this.pendingVoiceCost = this.pendingVoiceCost ? addCost(this.pendingVoiceCost, cost) : cost;
+      return;
+    }
     this.currentJob.cost = addCost(this.currentJob.cost, cost);
     this.browser.publish();
   }
@@ -384,7 +393,7 @@ export class AssistantController {
   }
 
   private async currentPrint(): Promise<{ url: string; fingerprint: string }> {
-    const page = await this.browser.collectPage();
+    const page = await this.browser.pageFingerprint();
     return { url: page.url || this.browser.activeUrl(), fingerprint: page.fingerprint };
   }
 
@@ -493,6 +502,11 @@ export class AssistantController {
   private async toolRead(): Promise<string> {
     this.addStep('Reading the page.');
     const url = this.browser.activeUrl();
+    if (url.startsWith('file:')) {
+      const message = 'The assistant cannot read local files.';
+      this.addStep(message);
+      return message;
+    }
     if (url.startsWith('http:') || url.startsWith('https:')) {
       const blocked = await this.blockedPrivate(url);
       if (blocked) {
@@ -559,9 +573,12 @@ export class AssistantController {
         this.addStep('The page changed after approval, so the action was cancelled.');
         return 'Approval is void because the page changed.';
       }
-      this.browser.noteApprovedNetwork(element.formAction || now.url);
+      const method = (element.formMethod || 'POST').toUpperCase();
+      if (element.isSubmit && element.formAction) this.browser.noteApprovedNetwork(element.formAction, method, 'exact');
+      else this.browser.noteApprovedNetwork(now.url, method, 'next');
     }
     if (this.stopped) return 'Stopped.';
+    this.browser.noteAssistantAction();
     await this.browser.exec(clickScript(safeId));
     await this.browser.exec(clearHighlightScript());
     this.addStep(`Clicked ${element.text || element.tag}.`);
@@ -617,6 +634,7 @@ export class AssistantController {
       return blocked.reason;
     }
     this.addStep(`Typing into ${element.text || element.name || 'a field'}.`);
+    this.browser.noteAssistantAction();
     await this.browser.exec(typeScript(safeId, text));
     await this.browser.exec(clearHighlightScript());
     return 'Typed.';
@@ -651,10 +669,13 @@ export class AssistantController {
         this.addStep('The page changed after approval, so the action was cancelled.');
         return 'Approval is void because the page changed.';
       }
-      this.browser.noteApprovedNetwork(element?.formAction || now.url);
+      const method = (element?.formMethod || 'GET').toUpperCase();
+      if (element?.formAction) this.browser.noteApprovedNetwork(element.formAction, method === 'GET' ? 'POST' : method, 'exact');
+      else this.browser.noteApprovedNetwork(now.url, 'POST', 'next');
     }
     if (this.stopped) return 'Stopped.';
     this.addStep('Pressing Enter.');
+    this.browser.noteAssistantAction();
     await this.browser.exec(enterScript(safeId));
     return 'Pressed Enter.';
   }
