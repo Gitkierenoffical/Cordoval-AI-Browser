@@ -490,3 +490,62 @@ test('download approval does not leave the assistant waiting', async () => {
   mock.server.close();
   pages.server.close();
 });
+
+test('the OpenRouter key never reaches page requests across form, background and navigation flows', async () => {
+  const key = 'sk-or-v1-mock-e2e-test-key-9876543210';
+  const { app, win, mock, pages } = await launch();
+  await win.evaluate(async (value) => {
+    await (window as any).cordoval.invoke('key:save', { key: value });
+  }, key);
+
+  await openPage(win, `http://127.0.0.1:${pages.port}/form.html`);
+  await win.fill('#prompt', 'submit the form');
+  await win.click('#prompt-form button[type="submit"]');
+  const formAsk = await waitForOverlay(app, 'Approval needed');
+  await formAsk.click('#overlay-confirm');
+  await expect.poll(() => pages.requests.some((item) => item.method === 'POST' && item.url.startsWith('/submitted.html'))).toBe(true);
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return state.overlayOpen;
+  }).toBe(false);
+  await win.evaluate(async () => (window as any).cordoval.invoke('job:stop'));
+
+  await openPage(win, `http://127.0.0.1:${pages.port}/background.html`);
+  await expect.poll(() => pages.hits.backgroundLoad).toBeGreaterThanOrEqual(1);
+  await win.fill('#prompt', 'background harmless');
+  await win.click('#prompt-form button[type="submit"]');
+  const backgroundAsk = await waitForOverlay(app, 'Approval needed');
+  await expect.poll(async () => backgroundAsk.locator('#overlay-detail').innerText()).toContain('/background-event?click=1');
+  await backgroundAsk.click('#overlay-confirm');
+  await expect.poll(() => pages.requests.filter((item) => item.method === 'POST' && item.url.startsWith('/background-event?click=')).length).toBeGreaterThanOrEqual(3);
+  await expect.poll(async () => {
+    const state = await win.evaluate(async () => (window as any).cordoval.invoke('test:inspect'));
+    return state.overlayOpen;
+  }).toBe(false);
+  await win.evaluate(async () => (window as any).cordoval.invoke('job:stop'));
+
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await expect.poll(() => pages.requests.some((item) => item.url.startsWith('/home.html'))).toBe(true);
+  const homeTab = pageWindow(app, 'home.html');
+  if (!homeTab) throw new Error('Home page did not open.');
+  await homeTab.click('a[href="/form.html"]');
+  await expect.poll(() => pages.requests.some((item) => item.url.startsWith('/form.html'))).toBe(true);
+
+  expect(pages.requests.some((item) => item.method === 'POST' && item.url.startsWith('/submitted.html'))).toBe(true);
+  expect(pages.requests.some((item) => item.url.startsWith('/home.html'))).toBe(true);
+  expect(pages.requests.some((item) => item.url.startsWith('/form.html'))).toBe(true);
+
+  for (const request of pages.requests) {
+    for (const [name, value] of Object.entries(request.headers)) {
+      expect(name.toLowerCase()).not.toBe('authorization');
+      expect(name).not.toContain(key);
+      expect(String(value)).not.toContain(key);
+    }
+    expect(request.url).not.toContain(key);
+    expect(request.body).not.toContain(key);
+  }
+
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});

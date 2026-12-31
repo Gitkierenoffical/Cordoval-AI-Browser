@@ -5,61 +5,76 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startMock } from '../mock-openrouter/server.cjs';
 
+export interface RecordedRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+
 export function serveFixtures() {
   const root = join(process.cwd(), 'tests/fixtures');
   const hits = { bought: 0, submitted: 0, deleted: 0, background: 0, backgroundLoad: 0 };
+  const requests: RecordedRequest[] = [];
   const server = createServer((req, res) => {
-    const file = (req.url || '/').split('?')[0];
-    if (req.method === 'POST' && file === '/v2/event') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('ok');
-      return;
-    }
-    if (req.method === 'POST' && file === '/background-event') {
-      if ((req.url || '').includes('load=')) hits.backgroundLoad += 1;
-      else hits.background += 1;
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('ok');
-      return;
-    }
-    if (req.method === 'POST' && file === '/bought') {
-      hits.bought += 1;
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('bought');
-      return;
-    }
-    if (file === '/submitted.html') hits.submitted += 1;
-    if (file === '/deleted.html') hits.deleted += 1;
-    if (file === '/to-private') {
-      res.writeHead(302, { Location: `http://127.0.0.2:${(server.address() as { port: number }).port}/home.html` });
-      res.end();
-      return;
-    }
-    if (file === '/setup.exe') {
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': 'attachment; filename="setup.exe"',
-      });
-      res.end('not-a-real-program');
-      return;
-    }
-    const path = join(root, file === '/' ? 'home.html' : file.replace(/^\//, ''));
-    try {
-      const body = readFileSync(path);
-      const type = path.endsWith('.txt') ? 'text/plain' : path.endsWith('.exe') ? 'application/octet-stream' : 'text/html';
-      const headers: Record<string, string> = { 'Content-Type': type };
-      if (path.endsWith('.txt')) headers['Content-Disposition'] = 'attachment; filename="notes.txt"';
-      res.writeHead(200, headers);
-      res.end(body);
-    } catch {
-      res.writeHead(404);
-      res.end('missing');
-    }
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const body = Buffer.concat(chunks).toString('utf8');
+      const rawUrl = req.url || '/';
+      requests.push({ method: req.method || 'GET', url: rawUrl, headers: req.headers, body });
+      const file = rawUrl.split('?')[0];
+      if (req.method === 'POST' && file === '/v2/event') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok');
+        return;
+      }
+      if (req.method === 'POST' && file === '/background-event') {
+        if (rawUrl.includes('load=')) hits.backgroundLoad += 1;
+        else hits.background += 1;
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok');
+        return;
+      }
+      if (req.method === 'POST' && file === '/bought') {
+        hits.bought += 1;
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('bought');
+        return;
+      }
+      if (file === '/submitted.html') hits.submitted += 1;
+      if (file === '/deleted.html') hits.deleted += 1;
+      if (file === '/to-private') {
+        res.writeHead(302, { Location: `http://127.0.0.2:${(server.address() as { port: number }).port}/home.html` });
+        res.end();
+        return;
+      }
+      if (file === '/setup.exe') {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="setup.exe"',
+        });
+        res.end('not-a-real-program');
+        return;
+      }
+      const path = join(root, file === '/' ? 'home.html' : file.replace(/^\//, ''));
+      try {
+        const body = readFileSync(path);
+        const type = path.endsWith('.txt') ? 'text/plain' : path.endsWith('.exe') ? 'application/octet-stream' : 'text/html';
+        const headers: Record<string, string> = { 'Content-Type': type };
+        if (path.endsWith('.txt')) headers['Content-Disposition'] = 'attachment; filename="notes.txt"';
+        res.writeHead(200, headers);
+        res.end(body);
+      } catch {
+        res.writeHead(404);
+        res.end('missing');
+      }
+    })();
   });
-  return new Promise<{ server: typeof server; port: number; hits: typeof hits }>((resolve) => {
+  return new Promise<{ server: typeof server; port: number; hits: typeof hits; requests: RecordedRequest[] }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
-      resolve({ server, port: typeof address === 'object' && address ? address.port : 0, hits });
+      resolve({ server, port: typeof address === 'object' && address ? address.port : 0, hits, requests });
     });
   });
 }
