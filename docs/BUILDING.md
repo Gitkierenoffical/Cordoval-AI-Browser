@@ -106,8 +106,8 @@ Both scripts run the same command: `electron-builder --linux --x64` with the Lin
 You can make a checksum file for a build with `sha256sum`:
 
 ```
-sha256sum release/Cordoval-AI-Browser-1.0.0-beta.5-linux-x86_64.AppImage
-sha256sum release/Cordoval-AI-Browser-1.0.0-beta.5-linux-x86_64.AppImage > release/Cordoval-AI-Browser-1.0.0-beta.5-linux-x86_64.AppImage.sha256
+sha256sum release/Cordoval-AI-Browser-1.0.0-beta.6-linux-x86_64.AppImage
+sha256sum release/Cordoval-AI-Browser-1.0.0-beta.6-linux-x86_64.AppImage > release/Cordoval-AI-Browser-1.0.0-beta.6-linux-x86_64.AppImage.sha256
 ```
 
 Use the actual output file names in `release/`. On Windows you can use `Get-FileHash <file> -Algorithm SHA256` in PowerShell.

@@ -4,7 +4,7 @@ A free, open source desktop browser you control by talking or typing.
 
 Connect your own OpenRouter key, say what you want done, and watch each step happen. You can stop it at any time, and it asks before it sends, buys, deletes, submits or signs in.
 
-**Status:** version 1.0.0-beta.5, a beta pre-release for Windows and Linux. It has not yet been run on a real Windows PC. There is no installer for Windows: the Windows build is a zip. The build is not code-signed. On Linux, when the system key store is not available, the key is kept only for the session. The code is kept portable so Mac can follow.
+**Status:** version 1.0.0-beta.6, a beta pre-release for Windows and Linux. It has not yet been run on a real Windows PC. There is no installer for Windows: the Windows build is a zip. The build is not code-signed. On Linux, when the system key store is not available, the key is kept only for the session. The code is kept portable so Mac can follow.
 
 Website: https://browser.cordoval.co.uk
 

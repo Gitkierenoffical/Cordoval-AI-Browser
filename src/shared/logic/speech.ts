@@ -538,28 +538,53 @@ export function encodePcmToWav(
   if (sourceLength === 0) return buffer;
 
   const ratio = sourceRate / targetRate;
+  const working = sourceRate > targetRate ? lowPassForDecimation(source, targetRate / sourceRate) : source;
+  const workingLength = working.length;
   for (let i = 0; i < outputLength; i += 1) {
     let sample = 0;
-    if (sourceRate > targetRate) {
-      const start = Math.min(sourceLength - 1, Math.floor(i * ratio));
-      const end = Math.min(sourceLength, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-      let sum = 0;
-      let count = 0;
-      for (let j = start; j < end; j += 1) {
-        sum += source[j];
-        count += 1;
-      }
-      sample = count > 0 ? sum / count : source[start];
+    if (sourceRate === targetRate) {
+      sample = working[Math.min(i, workingLength - 1)];
     } else {
-      const position = i * ratio;
+      const position = Math.min(workingLength - 1, i * ratio);
       const index = Math.floor(position);
       const fraction = position - index;
-      const first = source[Math.min(index, sourceLength - 1)];
-      const second = source[Math.min(index + 1, sourceLength - 1)];
+      const first = working[Math.min(index, workingLength - 1)];
+      const second = working[Math.min(index + 1, workingLength - 1)];
       sample = first + (second - first) * fraction;
     }
     const clamped = Math.max(-1, Math.min(1, sample));
     view.setInt16(44 + i * 2, Math.round(clamped < 0 ? clamped * 32768 : clamped * 32767), true);
   }
   return buffer;
+}
+
+function lowPassForDecimation(source: Float32Array, relativeCutoff: number): Float32Array {
+  const cutoff = Math.min(0.5, Math.max(0.01, relativeCutoff / 2));
+  if (cutoff >= 0.49) return source;
+  const half = Math.max(16, Math.ceil(8 / Math.max(0.05, relativeCutoff)));
+  const length = half * 2 + 1;
+  const kernel = new Float64Array(length);
+  let total = 0;
+  for (let k = -half; k <= half; k += 1) {
+    const angle = 2 * Math.PI * cutoff * k;
+    const sinc = k === 0 ? 2 * cutoff : Math.sin(angle) / (Math.PI * k);
+    const window = 0.54 + 0.46 * Math.cos((Math.PI * k) / half);
+    const value = sinc * window;
+    kernel[k + half] = value;
+    total += value;
+  }
+  if (total !== 0) {
+    for (let i = 0; i < length; i += 1) kernel[i] /= total;
+  }
+  const output = new Float32Array(source.length);
+  for (let i = 0; i < source.length; i += 1) {
+    let sum = 0;
+    for (let k = -half; k <= half; k += 1) {
+      const index = i + k;
+      const sample = index < 0 ? source[0] : index >= source.length ? source[source.length - 1] : source[index];
+      sum += sample * kernel[k + half];
+    }
+    output[i] = sum;
+  }
+  return output;
 }

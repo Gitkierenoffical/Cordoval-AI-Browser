@@ -27,6 +27,7 @@ const CHANNELS = new Set([
   'job:start',
   'job:stop',
   'speech:cancel',
+  'audio:finished',
   'voice:transcribe',
   'voice:abort',
   'voice:prepare',

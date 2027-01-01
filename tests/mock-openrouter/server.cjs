@@ -168,6 +168,9 @@ function startMock(port = 0) {
       }
       const messages = body.messages || [];
       const prompt = lastUser(messages);
+      // Extract just the "User request:" part for scripted prompt matching.
+      // The full prompt includes "User request:\n...\nOpen tabs:\n..." from the assistant.
+      const userPrompt = prompt.replace(/^User request:\s*/, '').split('\nOpen tabs:')[0].trim();
       const tools = toolMessages(messages);
       const usage = { cost: 0.002, prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 };
       const reply = (payload) => json(res, 200, { ...payload, usage: prompt.includes('no-cost') ? { prompt_tokens: 3 } : usage });
@@ -184,6 +187,18 @@ function startMock(port = 0) {
         req.on('aborted', markAbort);
         res.on('close', markAbort);
         return;
+      }
+
+      if (/redirect tab/i.test(prompt)) {
+        const urlMatch = prompt.match(/https?:\/\/\S+/);
+        const target = urlMatch ? urlMatch[0] : '';
+        if (tools.length === 0) return reply(toolCall('t1', 'open_tab', { url: target }));
+        if (tools.length === 1) return reply(toolCall('t2', 'open_tab', { url: target }));
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The redirected tab was opened.', tool_calls: [] } }] });
+      }
+
+      if (/weather tomorrow/i.test(prompt)) {
+        return reply({ choices: [{ message: { role: 'assistant', content: 'It will be sunny tomorrow.', tool_calls: [] } }] });
       }
 
       const scripted = [
@@ -270,7 +285,7 @@ function startMock(port = 0) {
       }
 
       for (const item of scripted) {
-        if (!item.prompt.test(prompt)) continue;
+        if (!item.prompt.test(userPrompt)) continue;
         if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
         if (tools.length === 1) {
           const page = String(tools[0].content || '');
@@ -329,6 +344,19 @@ function startMock(port = 0) {
           }],
         });
       }
+      if (/read the page title/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        return reply({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'The page title was read. The fixture home page is open in the browser. This is a longer spoken reply so there is plenty of time to interrupt it. Thank you for listening to the test.',
+              tool_calls: [],
+            },
+          }],
+        });
+      }
+
       if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
       return reply({ choices: [{ message: { role: 'assistant', content: 'The page title was read.', tool_calls: [] } }] });
     }

@@ -158,6 +158,8 @@ Never ask the user to paste a password, one-time code or card number into the ch
 Never claim you approved an action. Approval is handled by the browser, not by you.
 If the user refuses an action, do not try that same action again. Finish, or choose a different step.
 Describe each step in plain British English.
+Answer exactly what the user asked, concisely. If the user asks about a specific day such as tomorrow, give only that day's forecast and do not read out a longer forecast.
+When you answer with a list, format it as a Markdown list with "- " at the start of each item. When the user asks for a numbered list or steps, use a numbered Markdown list such as "1. ".
 When the job is done, call finish.`;
 
 export class AssistantController {
@@ -177,6 +179,7 @@ export class AssistantController {
     pageFingerprint: string;
   } | null = null;
   private refusedAction = '';
+  private attemptedTabKeys = new Set<string>();
 
   constructor(browser: BrowserController) {
     this.browser = browser;
@@ -202,10 +205,10 @@ export class AssistantController {
     this.browser.stopAudio(reason);
   }
 
-  stop(): void {
+  stop(reason: 'interrupt' | 'stop' = 'stop'): void {
     this.stopped = true;
     this.abort?.abort();
-    this.cancelSpeech('stop');
+    this.cancelSpeech(reason);
     if (this.pendingApproval) {
       this.pendingApproval.resolve(false);
       this.pendingApproval = null;
@@ -227,11 +230,12 @@ export class AssistantController {
     pending.resolve(accepted);
   }
 
-  async run(prompt: string): Promise<void> {
+  async run(prompt: string, fromVoice = false): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     this.stopped = false;
     this.refusedAction = '';
+    this.attemptedTabKeys.clear();
     this.abort = new AbortController();
     const settings = getSettings();
     const job: JobRecord = {
@@ -247,6 +251,7 @@ export class AssistantController {
       job.cost = addCost(job.cost, this.pendingVoiceCost);
       this.pendingVoiceCost = null;
     }
+    if (fromVoice) this.addStep(`Heard: ${prompt}`);
     this.addStep('Starting the job.');
     this.setState('thinking');
 
@@ -539,12 +544,34 @@ export class AssistantController {
     return `Opened ${url}`;
   }
 
+  private tabKey(raw: string): string {
+    try {
+      const parsed = new URL(raw.trim());
+      parsed.hash = '';
+      parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      if ((parsed.protocol === 'http:' && parsed.port === '80') || (parsed.protocol === 'https:' && parsed.port === '443')) parsed.port = '';
+      if (parsed.pathname.length > 1) parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}${parsed.pathname}${parsed.search}`;
+    } catch {
+      return raw.trim().toLowerCase();
+    }
+  }
+
   private async toolOpenTab(url: string, modelLabel: string): Promise<string> {
+    const key = url ? this.tabKey(url) : '';
     if (url) {
       const blocked = await this.blockedPrivate(url);
       if (blocked) {
         this.addStep(blocked);
         return blocked;
+      }
+      if (this.attemptedTabKeys.has(key)) {
+        const existing = this.browser.findTabByUrl(url);
+        if (existing) {
+          this.addStep(`Switching to the tab already open at ${url}`);
+          this.browser.switchTab(existing.id);
+          return 'That page is already open in a tab.';
+        }
       }
     }
     const decision = decideApproval({
@@ -564,7 +591,10 @@ export class AssistantController {
     }
     if (this.stopped) return 'Stopped.';
     this.addStep(url ? `Opening a new tab at ${url}` : 'Opening a new tab.');
+    if (key) this.attemptedTabKeys.add(key);
     await this.browser.createTab(url || 'cordoval://newtab/', false);
+    const landed = this.browser.activeUrl();
+    if (landed) this.attemptedTabKeys.add(this.tabKey(landed));
     return 'Opened a tab.';
   }
 

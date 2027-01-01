@@ -208,3 +208,21 @@ test('the key never reaches a renderer or a log', async () => {
   mock.server.close();
   pages.server.close();
 });
+
+
+test('a redirect does not abort navigation and an assistant retry reuses the same tab', async () => {
+  const { app, win, mock, pages } = await launch();
+  await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);
+  await win.fill('#prompt', `Redirect tab http://127.0.0.1:${pages.port}/redirect-from`);
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The redirected tab was opened.', { timeout: 20000 });
+  await expect(win.locator('#address')).toHaveValue(new RegExp(`127\\.0\\.0\\.1:${pages.port}/redirect\\.html`));
+  await expect(win.locator('#steps')).toContainText('Switching to the tab already open', { timeout: 10000 });
+  await expect(win.locator('#steps')).not.toContainText('ERR_ABORTED');
+  const state = await win.evaluate(async () => (window as any).cordoval.invoke('state:get'));
+  expect(state.tabs).toHaveLength(2);
+  expect(state.tabs.filter((tab: any) => String(tab.url).includes('/redirect.html'))).toHaveLength(1);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});

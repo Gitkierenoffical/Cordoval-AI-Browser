@@ -7,6 +7,7 @@ import {
   type JobRecord,
   type Settings,
 } from '../shared/types';
+import { dedupeHistory, isBareUrlTitle, prependHistory } from '../shared/logic/history';
 import { dataFile, userDataDir } from './paths';
 
 interface DiskState {
@@ -53,7 +54,7 @@ export function loadStore(): void {
   if (!Number.isFinite(state.settings.ttsSpeed)) state.settings.ttsSpeed = DEFAULT_SETTINGS.ttsSpeed;
   state.settings.ttsSpeed = Math.min(1.5, Math.max(0.7, state.settings.ttsSpeed));
   state.bookmarks = readJson<Bookmark[]>('bookmarks.json', []);
-  state.history = readJson<HistoryEntry[]>('history.json', []);
+  state.history = dedupeHistory(readJson<HistoryEntry[]>('history.json', []));
   state.jobs = readJson<JobRecord[]>('jobs.json', []);
 }
 
@@ -89,12 +90,12 @@ export function getHistory(): HistoryEntry[] {
 
 export function addHistory(entry: HistoryEntry): void {
   if (!entry.url || entry.url.startsWith('cordoval://')) return;
-  state.history = [entry, ...state.history.filter((item) => item.url !== entry.url)].slice(0, 2000);
+  state.history = prependHistory(state.history, entry, 2000);
   writeJson('history.json', state.history);
 }
 
 export function updateHistoryTitle(url: string, title: string): void {
-  if (!url || !title || title === url) return;
+  if (!url || !title || title === url || isBareUrlTitle(title, url)) return;
   let changed = false;
   state.history = state.history.map((item) => {
     if (item.url !== url || item.title === title) return item;
@@ -110,8 +111,8 @@ export function clearHistory(): void {
 }
 
 export function setHistory(history: HistoryEntry[]): void {
-  state.history = history;
-  writeJson('history.json', history);
+  state.history = dedupeHistory(history);
+  writeJson('history.json', state.history);
 }
 
 export function getJobs(): JobRecord[] {

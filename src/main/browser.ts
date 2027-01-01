@@ -66,6 +66,15 @@ interface Tab {
   favicon?: string;
   loading: boolean;
   zoom: number;
+  securityBlocked?: boolean;
+  requestedUrl?: string;
+}
+
+function isAbortedNavigation(error: unknown): boolean {
+  if (!error) return false;
+  const candidate = error as { code?: string; errno?: number; message?: string };
+  if (candidate.errno === -3 || candidate.code === 'ERR_ABORTED') return true;
+  return /ERR_ABORTED|\(-3\)/i.test(String(candidate.message || ''));
 }
 
 export class BrowserController {
@@ -77,6 +86,7 @@ export class BrowserController {
   userOpenedUrls = new Set<string>();
   assistant: AssistantController;
   micActive = false;
+  speaking = false;
   findOpen = false;
   findMatches = 0;
   findActive = 0;
@@ -315,8 +325,8 @@ export class BrowserController {
     if (this.assistant.state === 'waiting') this.assistant.setState('working');
   }
 
-  stopEverything(): void {
-    this.assistant.stop();
+  stopEverything(reason: 'interrupt' | 'stop' = 'stop'): void {
+    this.assistant.stop(reason);
     this.jobRunning = false;
     this.approvedNetwork = null;
     this.assistantActionId = null;
@@ -336,7 +346,7 @@ export class BrowserController {
     this.overlayCurrentPayload = null;
     this.currentApproval = null;
     this.hideOverlay();
-    this.stopAudio('stop');
+    this.stopAudio(reason);
     this.transcribeAbort?.abort();
     this.voiceBusy = false;
     this.activeTab()?.view.webContents.stop();
@@ -662,7 +672,14 @@ export class BrowserController {
       },
     });
     const id = randomUUID();
-    const tab: Tab = { id, view, title: 'New tab', url, loading: true, zoom: 1 };
+    const tab: Tab = {
+      id,
+      view,
+      title: 'New tab',
+      url: url.startsWith('cordoval://newtab') ? 'cordoval://newtab/' : '',
+      loading: true,
+      zoom: 1,
+    };
     this.tabs.push(tab);
     this.window.contentView.addChildView(view);
     this.bindTab(tab);
@@ -684,6 +701,7 @@ export class BrowserController {
     contents.on('will-navigate', (event, url) => {
       if (url.startsWith('file:') && !this.userOpenedUrls.has(url)) {
         event.preventDefault();
+        tab.securityBlocked = true;
         return;
       }
       if (this.jobRunning) {
@@ -691,6 +709,7 @@ export class BrowserController {
           const parsed = new URL(url);
           if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isPrivateHost(parsed.hostname) && !this.userOpenedOrigin(url)) {
             event.preventDefault();
+            tab.securityBlocked = true;
           }
         } catch {
           // An unreadable address is left to the normal loader.
@@ -703,15 +722,17 @@ export class BrowserController {
         const parsed = new URL(url);
         if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isPrivateHost(parsed.hostname) && !this.userOpenedOrigin(url)) {
           event.preventDefault();
+          tab.securityBlocked = true;
         }
       } catch {
         event.preventDefault();
+        tab.securityBlocked = true;
       }
     });
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       const ctrl = input.control || input.meta;
-      if (input.key === 'Escape' && (this.jobRunning || this.micActive || this.voiceBusy)) {
+      if (input.key === 'Escape' && (this.jobRunning || this.micActive || this.voiceBusy || this.speaking)) {
         event.preventDefault();
         this.stopEverything();
         void import('./voice').then(({ voiceEngine }) => {
@@ -749,6 +770,11 @@ export class BrowserController {
           });
       });
     });
+    contents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      tab.loading = true;
+      this.publish();
+    });
     contents.on('did-start-loading', () => {
       tab.loading = true;
       this.publish();
@@ -756,7 +782,9 @@ export class BrowserController {
     contents.on('did-stop-loading', () => {
       tab.loading = false;
       const loaded = contents.getURL();
-      tab.url = loaded.includes('newtab.html') ? 'cordoval://newtab/' : loaded;
+      if (loaded && !loaded.startsWith('chrome-error:')) {
+        tab.url = loaded.includes('newtab.html') ? 'cordoval://newtab/' : loaded;
+      }
       tab.title = contents.getTitle() || tab.title;
       this.publish();
       void this.checkSignInBlock(tab);
@@ -764,6 +792,7 @@ export class BrowserController {
     contents.on('did-navigate', (_e, url) => {
       this.watchScriptedClick = false;
       tab.url = url.includes('newtab.html') ? 'cordoval://newtab/' : url;
+      tab.loading = false;
       if (!tab.url.startsWith('cordoval://')) {
         addHistory({ id: randomUUID(), title: contents.getTitle() || url, url: tab.url, visitedAt: Date.now() });
       }
@@ -771,6 +800,7 @@ export class BrowserController {
     });
     contents.on('did-navigate-in-page', (_e, url) => {
       tab.url = url;
+      tab.loading = false;
       this.publish();
     });
     contents.on('certificate-error', (event, url, error, _cert, callback) => {
@@ -797,14 +827,72 @@ export class BrowserController {
 
   async loadInTab(tab: Tab, url: string, userOpened: boolean): Promise<void> {
     if (userOpened) this.userOpenedUrls.add(url);
-    tab.url = url;
+    tab.requestedUrl = url;
+    tab.securityBlocked = false;
     if (url.startsWith('cordoval://newtab')) {
+      tab.loading = true;
+      this.publish();
       await tab.view.webContents.loadFile(join(rendererDir(), 'newtab.html'));
       tab.url = 'cordoval://newtab/';
       tab.title = 'New tab';
+      tab.loading = false;
+      this.publish();
       return;
     }
-    await tab.view.webContents.loadURL(url);
+    const contents = tab.view.webContents;
+    const before = contents.getURL();
+    let committed = false;
+    let redirected = false;
+    const markCommitted = () => {
+      committed = true;
+    };
+    const markRedirected = () => {
+      redirected = true;
+    };
+    contents.on('did-navigate', markCommitted);
+    contents.on('did-navigate-in-page', markCommitted);
+    contents.on('did-redirect-navigation', markRedirected);
+    tab.loading = true;
+    this.publish();
+    try {
+      await contents.loadURL(url);
+    } catch (error) {
+      if (tab.securityBlocked) {
+        tab.loading = false;
+        this.publish();
+        throw new Error('The navigation was blocked because it leads to a private or local address.');
+      }
+      const current = contents.getURL();
+      const landed = Boolean(current && current !== 'about:blank' && !current.startsWith('chrome-error:') && current !== before);
+      if (!(isAbortedNavigation(error) && (committed || redirected || landed))) {
+        tab.loading = false;
+        this.publish();
+        throw error;
+      }
+      tab.loading = false;
+      this.publish();
+    } finally {
+      contents.off('did-navigate', markCommitted);
+      contents.off('did-navigate-in-page', markCommitted);
+      contents.off('did-redirect-navigation', markRedirected);
+    }
+  }
+
+  findTabByUrl(url: string): Tab | undefined {
+    const normalize = (raw: string): string => {
+      let value = raw.trim();
+      try {
+        const parsed = new URL(value);
+        parsed.hash = '';
+        if (parsed.pathname.length > 1) parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+        value = parsed.href;
+      } catch {
+        // Keep the raw address for comparisons.
+      }
+      return value;
+    };
+    const target = normalize(url);
+    return this.tabs.find((tab) => normalize(tab.url) === target || normalize(tab.requestedUrl || '') === target);
   }
 
   async navigateActive(input: string, userOpened: boolean): Promise<void> {
@@ -1003,11 +1091,21 @@ export class BrowserController {
 
   playAudio(audio: Buffer, mime: string, sessionId = ''): void {
     this.lastSpokenBytes = audio.length;
+    this.speaking = true;
     this.window?.webContents.send('audio:play', { mime, data: audio.toString('base64'), sessionId });
+    this.publish();
   }
 
   stopAudio(reason: 'interrupt' | 'stop' = 'interrupt'): void {
+    this.speaking = false;
     this.window?.webContents.send('audio:stop', { reason });
+    this.publish();
+  }
+
+  audioFinished(): void {
+    if (!this.speaking) return;
+    this.speaking = false;
+    this.publish();
   }
 
   notifyReplyFinished(): void {
@@ -1046,6 +1144,7 @@ export class BrowserController {
       assistantState: this.assistant.state,
       assistantOpen: getSettings().assistantOpen,
       micActive: this.micActive,
+      speaking: this.speaking,
       currentJob: this.assistant.currentJob,
       pendingApproval: this.currentApproval,
       jobs: getJobs(),
