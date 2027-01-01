@@ -576,7 +576,7 @@ function renderAssistant(): void {
     waiting: 'Waiting for approval',
     error: 'Something went wrong',
   };
-  const speaking = Boolean(state.speaking) && !jobActive();
+  const speaking = Boolean(state.speaking) && !talkRecording;
   const label = state.voiceBusy
     ? 'Getting your voice ready'
     : speaking
