@@ -108,6 +108,7 @@ export interface PublicState {
   assistantState: AssistantState;
   assistantOpen: boolean;
   micActive: boolean;
+  speaking: boolean;
   currentJob: JobRecord | null;
   pendingApproval: ApprovalRequest | null;
   jobs: JobRecord[];

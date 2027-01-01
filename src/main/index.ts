@@ -163,22 +163,34 @@ function registerIpc(): void {
       return { ok: false, message: 'A job is already running. Stop it before starting another.' };
     }
     browser.jobRunning = true;
-    browser.assistant.run(String(payload.prompt || '')).finally(() => {
+    browser.assistant.run(String(payload.prompt || ''), Boolean(payload.voice)).finally(() => {
       browser.jobRunning = false;
       browser.publish();
     });
     return { ok: true };
   }, true);
-  handle('job:stop', () => {
+  handle('job:stop', (_e, payload) => {
+    if (payload?.reason === 'interrupt') {
+      browser.stopEverything('interrupt');
+      voiceEngine.cancel();
+      browser.jobRunning = false;
+      browser.publish();
+      return true;
+    }
     browser.stopEverything();
     voiceEngine.cancel();
     return true;
   }, true);
 
   handle('speech:cancel', () => {
+    browser.speaking = false;
     browser.assistant.cancelSpeech();
     voiceEngine.cancel();
     browser.publish();
+    return true;
+  }, true);
+  handle('audio:finished', () => {
+    browser.audioFinished();
     return true;
   }, true);
 

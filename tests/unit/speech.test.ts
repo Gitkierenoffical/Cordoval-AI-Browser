@@ -104,6 +104,13 @@ describe('Kokoro out-of-vocabulary fallback', () => {
     expect(result).toBe('super cat z');
     expect(result.replace(/ /g, '')).toBe('supercatz');
   });
+
+  it('keeps words such as Wikipedia, BBC and tomorrow\'s in a speakable form', () => {
+    const spokenLexicon = new Set(['wiki', 'pedi', 'tomorrow', "'s", 'b', 'c']);
+    expect(prepareKokoroText("Wikipedia BBC tomorrow's", spokenLexicon)).toBe(
+      "wiki pedi a B B C tomorrow 's",
+    );
+  });
 });
 
 describe('Voice activity detection', () => {
@@ -325,5 +332,13 @@ describe('PCM to WAV encoding', () => {
     expect(wav.byteLength).toBe(44 + 16000);
     expect(info.dataBytes / info.byteRate).toBeCloseTo(0.5, 3);
     expect(wavRms(wav)).toBeGreaterThan(0.1);
+  });
+
+  it('filters high frequencies before downsampling so speech is not distorted by aliasing', () => {
+    const wav = encodePcmToWav([sineWave(48000, 0.5, 20000)], 48000, 16000);
+    expect(readWavInfo(wav).sampleRate).toBe(16000);
+    expect(wavRms(wav)).toBeLessThan(0.05);
+    const speech = encodePcmToWav([sineWave(48000, 0.5, 1000)], 48000, 16000);
+    expect(wavRms(speech)).toBeGreaterThan(0.25);
   });
 });

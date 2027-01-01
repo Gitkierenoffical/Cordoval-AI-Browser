@@ -281,6 +281,27 @@ test('numbered list replies keep their numbering and escape HTML', async () => {
   pages.server.close();
 });
 
+test('job history shows the request on its own line with status and cost below', async () => {
+  const { app, win, mock, pages } = await launch();
+  await win.fill('#prompt', 'Read the page title');
+  await win.click('#prompt-form button[type="submit"]');
+  await expect(win.locator('#steps')).toContainText('The page title was read', { timeout: 20000 });
+  await win.click('#btn-menu');
+  await win.click('#app-menu [data-panel="jobs"]');
+  const item = win.locator('#job-list .job-item').first();
+  await expect(item.locator('.panel-item-title')).toHaveText('Read the page title');
+  await expect(item.locator('.job-status')).toHaveText('Done');
+  await expect(item.locator('.job-cost')).toContainText(/\$0\.00/);
+  const titleBox = await item.locator('.panel-item-title').boundingBox();
+  const metaBox = await item.locator('.job-meta').boundingBox();
+  expect(titleBox).not.toBeNull();
+  expect(metaBox).not.toBeNull();
+  expect(metaBox!.y).toBeGreaterThanOrEqual(titleBox!.y + titleBox!.height - 1);
+  await app.close();
+  mock.server.close();
+  pages.server.close();
+});
+
 test('the browser menu keeps the web page visible', async () => {
   const { app, win, mock, pages } = await launch();
   await openPage(win, `http://127.0.0.1:${pages.port}/home.html`);

@@ -23,6 +23,26 @@ const FINDER = `
 `;
 
 const LABELLER = `
+  const cleanText = (value) => String(value || '')
+    .replace(/[\uE000-\uF8FF]/g, ' ')
+    .replace(/[\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  const nodeText = (node) => {
+    if (!node) return '';
+    if (node.nodeType === 3) return cleanText(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    if (node.getAttribute('aria-hidden') === 'true' || node.hidden) return '';
+    const tag = node.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'SVG' || tag === 'svg') return '';
+    const cls = node.getAttribute && (node.getAttribute('class') || '');
+    if (/material-icons|material-symbols|iconfont/i.test(cls)) return '';
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return '';
+    let out = '';
+    for (const child of Array.from(node.childNodes)) out += nodeText(child) + ' ';
+    return out;
+  };
   const labelFor = (el) => {
     const bits = [];
     const root = el.getRootNode ? el.getRootNode() : document;
@@ -30,19 +50,19 @@ const LABELLER = `
     if (el.id) {
       const label = scope.querySelector('label[for="' + CSS.escape(el.id) + '"]')
         || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (label) bits.push(label.innerText || '');
+      if (label) bits.push(nodeText(label));
     }
     const parent = el.closest('label');
-    if (parent) bits.push(parent.innerText || '');
+    if (parent) bits.push(nodeText(parent));
     const labelled = el.getAttribute('aria-labelledby');
     if (labelled) {
       for (const id of labelled.split(/\\s+/)) {
         const node = scope.getElementById ? scope.getElementById(id) : document.getElementById(id);
-        if (node) bits.push(node.innerText || '');
+        if (node) bits.push(nodeText(node));
       }
     }
-    bits.push(el.getAttribute('aria-label') || '');
-    return bits.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 160);
+    bits.push(cleanText(el.getAttribute('aria-label') || ''));
+    return cleanText(bits.join(' ')).slice(0, 160);
   };
 `;
 
@@ -95,7 +115,7 @@ export function snapshotScript(frameIndex: number): string {
         const tag = el.tagName.toLowerCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
         const label = labelFor(el);
-        const text = ((el.innerText || el.value || label || el.getAttribute('placeholder') || '') + '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+        const text = cleanText(nodeText(el) || el.value || label || el.getAttribute('placeholder') || '').slice(0, 120);
         items.push({
           id, tag, type,
           name: el.getAttribute('name') || '',
@@ -118,7 +138,7 @@ export function snapshotScript(frameIndex: number): string {
       }
     };
     visit(document);
-    const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 8000);
+    const bodyText = document.body ? cleanText(nodeText(document.body)).slice(0, 8000) : '';
     return {
       title: document.title || '',
       url: location.href,
@@ -173,7 +193,7 @@ export function inspectScript(id: string): string {
       name: el.getAttribute('name') || '',
       id: el.id || '',
       role: el.getAttribute('role') || '',
-      text: ((el.innerText || el.value || label || el.getAttribute('placeholder') || '') + '').replace(/\\s+/g, ' ').trim().slice(0, 160),
+      text: cleanText(nodeText(el) || el.value || label || el.getAttribute('placeholder') || '').slice(0, 160),
       label,
       href: el.href || el.getAttribute('href') || '',
       formAction: el.form ? (el.form.action || '') : '',

@@ -49,6 +49,11 @@ export function serveFixtures() {
         res.end();
         return;
       }
+      if (file === '/redirect-from') {
+        res.writeHead(302, { Location: '/redirect.html' });
+        res.end();
+        return;
+      }
       if (file === '/setup.exe') {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',

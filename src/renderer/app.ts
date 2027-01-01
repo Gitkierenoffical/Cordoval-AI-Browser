@@ -9,6 +9,7 @@ import {
   type KokoroVoice,
 } from '../shared/logic/speech';
 import { escapeHtml, renderMarkdown } from '../shared/logic/markdown';
+import { historyDisplay } from '../shared/logic/history';
 
 interface CordovalApi {
   invoke: (channel: string, payload?: unknown) => Promise<any>;
@@ -18,6 +19,7 @@ interface CordovalApi {
   onReplyFinished: (handler: () => void) => void;
   onShortcut: (handler: (payload: { key: string; shift: boolean }) => void) => void;
   stopSpeaking: () => Promise<any>;
+  audioFinished?: () => Promise<any>;
 }
 
 const api = (window as unknown as { cordoval: CordovalApi }).cordoval;
@@ -41,6 +43,8 @@ let playing: HTMLAudioElement | null = null;
 let audioSession: string | null = null;
 let audioQueue: { mime: string; data: string }[] = [];
 let audioBusy = false;
+let audioStartedAt = 0;
+const AUDIO_BARGE_GRACE_MS = 500;
 let ttsChoices: any[] = [];
 let talkToken = 0;
 let awaitingReply = false;
@@ -398,6 +402,11 @@ function beginHandsFreeRecording(): void {
 function beginBargeIn(): void {
   clearAssistantError();
   stopAudioPlayback();
+  if (jobActive() || awaitingReply) {
+    awaitingReply = false;
+    replyAudioPending = false;
+    void api.invoke('job:stop', { reason: 'interrupt' });
+  }
   void api.stopSpeaking();
   if (!hfVad) return;
   const now = performance.now();
@@ -422,17 +431,25 @@ function hfTick(): void {
     return;
   }
   if (audioIsActive()) {
+    if (performance.now() - audioStartedAt < AUDIO_BARGE_GRACE_MS) {
+      hfVad.reset();
+      return;
+    }
     const event = hfVad.step(rms, now);
     if (event === 'barge-in') beginBargeIn();
     return;
   }
-  if (hfProcessing || awaitingReply || jobActive() || !state.settings.handsFree || handsFreePaused) {
+  if (hfProcessing || !state.settings.handsFree || handsFreePaused) {
     hfVad.reset();
     setLevel(0);
     return;
   }
+  const busy = jobActive() || awaitingReply;
   const event = hfVad.step(rms, now);
-  if (event === 'speech-start') beginHandsFreeRecording();
+  if (event === 'speech-start' || event === 'barge-in') {
+    if (busy) beginBargeIn();
+    else beginHandsFreeRecording();
+  }
 }
 
 function wavIsSilent(wav: ArrayBuffer): boolean {
@@ -521,7 +538,7 @@ async function finishHandsFreeUtterance(): Promise<void> {
     clearAssistantError();
     ($('prompt') as HTMLTextAreaElement).value = text;
     ($('hero-prompt') as HTMLInputElement).value = text;
-    await sendPrompt(text);
+    await sendPrompt(text, true);
   } catch {
     if (token === hfToken) setAssistantError('Speech could not be transcribed. Try again.');
   } finally {
@@ -559,9 +576,15 @@ function renderAssistant(): void {
     waiting: 'Waiting for approval',
     error: 'Something went wrong',
   };
-  const label = state.voiceBusy ? 'Getting your voice ready' : labels[state.assistantState] || 'Idle';
-  setOrb($('orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
-  setOrb($('hero-orb'), state.assistantState, `Assistant ${label.toLowerCase()}`);
+  const speaking = Boolean(state.speaking) && !jobActive();
+  const label = state.voiceBusy
+    ? 'Getting your voice ready'
+    : speaking
+      ? 'Speaking'
+      : labels[state.assistantState] || 'Idle';
+  const orbState = speaking ? 'working' : state.assistantState;
+  setOrb($('orb'), orbState, `Assistant ${label.toLowerCase()}`);
+  setOrb($('hero-orb'), orbState, `Assistant ${label.toLowerCase()}`);
   $('orb-label').textContent = label;
   const handsFree = Boolean(state.settings?.handsFree);
   const micFlag = $('mic-flag');
@@ -573,9 +596,11 @@ function renderAssistant(): void {
     const listening = Boolean(state.micActive) || state.assistantState === 'listening';
     $('handsfree-status').textContent = handsFreePaused
       ? 'Hands-free paused'
-      : listening
-        ? 'Listening (hands-free)'
-        : 'Hands-free ready';
+      : state.speaking
+        ? 'Speaking (hands-free)'
+        : listening
+          ? 'Listening (hands-free)'
+          : 'Hands-free ready';
   }
   const hfButton = $('btn-hands-free');
   hfButton.setAttribute('aria-pressed', handsFree ? 'true' : 'false');
@@ -583,7 +608,7 @@ function renderAssistant(): void {
   ($('assistant-hint') as HTMLElement).hidden = Boolean(state.currentJob);
   ($('assistant-idle-note') as HTMLElement).hidden = Boolean(state.currentJob);
   const working = ['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState);
-  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy && !state.micActive;
+  ($('btn-stop') as HTMLElement).hidden = !working && !state.voiceBusy && !state.micActive && !state.speaking;
   const steps = $('steps');
   steps.innerHTML = '';
   const items = state.currentJob?.steps || [];
@@ -593,6 +618,7 @@ function renderAssistant(): void {
     if (index === items.length - 1) li.className = 'current';
     steps.appendChild(li);
   });
+  if (items.length) steps.scrollTop = steps.scrollHeight;
   const cost = state.currentJob?.cost;
   if (!state.currentJob) $('cost').textContent = 'No cost yet';
   else if (cost?.known) $('cost').textContent = `Cost: ${cost.usd === 0 ? '$0.00' : `$${Number(cost.usd).toFixed(cost.usd > 0 && cost.usd < 0.01 ? 6 : 4)}`}`;
@@ -623,7 +649,7 @@ function fillShelf(sectionId: string, listId: string, items: { title: string; ur
   for (const item of items) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = item.title || item.url;
+    button.textContent = historyDisplay(item).title || item.url;
     button.title = item.url;
     button.addEventListener('click', () => api.invoke('history:open', { url: item.url }));
     list.appendChild(button);
@@ -639,7 +665,10 @@ function renderPanel(): void {
     const speed = Math.min(1.5, Math.max(0.7, Number(state.settings.ttsSpeed) || 1.0));
     panel.innerHTML = `
       <div class="settings-shell">
-        <h2>Settings</h2>
+        <div class="panel-head">
+          <h2>Settings</h2>
+          <button type="button" id="close-panel-top" class="panel-close">Close</button>
+        </div>
         <section class="settings-section">
           <h3>AI connection</h3>
           <label class="field" for="key">OpenRouter key
@@ -839,6 +868,7 @@ function renderPanel(): void {
       status.textContent = result?.ok ? '' : result?.message || 'The preview could not be made.';
     });
     document.getElementById('close-panel')?.addEventListener('click', closePanel);
+    document.getElementById('close-panel-top')?.addEventListener('click', closePanel);
     document.getElementById('model-search')?.addEventListener('input', () => fillModels());
     document.getElementById('show-notices')?.addEventListener('click', async () => {
       const box = document.getElementById('notices');
@@ -889,16 +919,32 @@ function renderPanel(): void {
       empty.textContent = 'No jobs yet.';
       list.appendChild(empty);
     } else {
+      const statusLabels: Record<string, string> = {
+        running: 'Running',
+        done: 'Done',
+        stopped: 'Stopped',
+        error: 'Error',
+        limit: 'Limit reached',
+      };
       for (const job of state.jobs) {
         const li = document.createElement('li');
-        li.className = 'panel-list-item';
+        li.className = 'panel-list-item job-item';
         const title = document.createElement('span');
         title.className = 'panel-item-title';
         title.textContent = job.prompt;
-        const meta = document.createElement('span');
-        meta.className = 'panel-item-url';
-        const cost = job.cost?.known ? `$${Number(job.cost.usd).toFixed(4)}` : 'Cost not available';
-        meta.textContent = `${job.status}, ${cost}`;
+        const meta = document.createElement('div');
+        meta.className = 'job-meta';
+        const status = document.createElement('span');
+        status.className = `job-status job-status-${job.status}`;
+        status.textContent = statusLabels[job.status] || job.status;
+        const cost = document.createElement('span');
+        cost.className = 'job-cost';
+        const usd = Number(job.cost?.usd);
+        cost.textContent = job.cost?.known
+          ? `Cost: ${usd === 0 ? '$0.00' : `$${usd.toFixed(usd > 0 && usd < 0.01 ? 6 : 4)}`}`
+          : 'Cost not available';
+        meta.appendChild(status);
+        meta.appendChild(cost);
         li.appendChild(title);
         li.appendChild(meta);
         list.appendChild(li);
@@ -926,24 +972,9 @@ function fillPlainList(id: string, items: { title: string; url: string }[], empt
     btn.type = 'button';
     btn.className = 'panel-item-btn';
     const url = String(item.url || '');
-    const rawTitle = String(item.title || '').trim();
-    let titleText = rawTitle;
-    let showUrl = Boolean(rawTitle) && rawTitle !== url;
-    if (!rawTitle || rawTitle === url) {
-      let host = '';
-      try {
-        host = new URL(url).hostname;
-      } catch {
-        host = '';
-      }
-      if (host && host !== url) {
-        titleText = host;
-        showUrl = true;
-      } else {
-        titleText = url;
-        showUrl = false;
-      }
-    }
+    const display = historyDisplay(item);
+    const titleText = display.title;
+    const showUrl = display.showUrl;
     if (titleText) {
       const title = document.createElement('span');
       title.className = 'panel-item-title';
@@ -1257,15 +1288,15 @@ async function stopTalk(): Promise<void> {
   const text = String(result.text || '');
   ($('prompt') as HTMLTextAreaElement).value = text;
   ($('hero-prompt') as HTMLInputElement).value = text;
-  await sendPrompt(text);
+  await sendPrompt(text, true);
 }
 
-async function sendPrompt(text: string): Promise<void> {
+async function sendPrompt(text: string, fromVoice = false): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
   clearAssistantError();
   replyAudioPending = false;
-  const result = await api.invoke('job:start', { prompt });
+  const result = await api.invoke('job:start', { prompt, voice: fromVoice });
   if (!result.ok) {
     awaitingReply = false;
     const err = $('assistant-error');
@@ -1413,6 +1444,13 @@ function bind(): void {
       ($('app-menu') as HTMLElement).hidden = true;
       return;
     }
+    if (event.key === 'Escape' && panelMode) {
+      closePanel();
+      return;
+    }
+    if (event.key === 'Escape' && (document.activeElement as HTMLElement | null)?.id === 'prompt') {
+      ($('prompt') as HTMLTextAreaElement).blur();
+    }
     const ctrl = event.ctrlKey || event.metaKey;
     if (ctrl && event.key.toLowerCase() === 'l') {
       event.preventDefault();
@@ -1446,7 +1484,7 @@ function bind(): void {
       event.preventDefault();
       void api.invoke('zoom:set', { zoom: 1 });
     }
-    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || talkActive || media)) {
+    if (event.key === 'Escape' && state && (['thinking', 'working', 'waiting', 'listening'].includes(state.assistantState) || state.voiceBusy || state.micActive || state.speaking || talkActive || media || audioIsActive())) {
       stopAll();
     }
     if (ctrl && event.shiftKey && event.key.toLowerCase() === 'm') {
@@ -1487,6 +1525,7 @@ function bind(): void {
 }
 
 function stopAudioPlayback(): void {
+  audioStartedAt = 0;
   if (playing) {
     playing.onended = null;
     playing.onerror = null;
@@ -1503,7 +1542,9 @@ function playNextAudio(): void {
   const next = audioQueue.shift();
   if (!next) {
     audioBusy = false;
+    audioStartedAt = 0;
     playing = null;
+    void api.invoke('audio:finished');
     if (replyAudioPending) {
       replyAudioPending = false;
       maybeResumeHandsFree();
@@ -1511,6 +1552,7 @@ function playNextAudio(): void {
     return;
   }
   audioBusy = true;
+  if (!audioStartedAt) audioStartedAt = performance.now();
   const audio = new Audio(`data:${next.mime};base64,${next.data}`);
   playing = audio;
   const advance = () => {
@@ -1532,6 +1574,7 @@ function enqueueAudio(payload: { mime: string; data: string; sessionId?: string 
     }
     audioQueue = [];
     audioBusy = false;
+    audioStartedAt = 0;
     audioSession = session;
   }
   audioQueue.push({ mime: payload.mime, data: payload.data });

@@ -186,6 +186,18 @@ function startMock(port = 0) {
         return;
       }
 
+      if (/redirect tab/i.test(prompt)) {
+        const urlMatch = prompt.match(/https?:\/\/\S+/);
+        const target = urlMatch ? urlMatch[0] : '';
+        if (tools.length === 0) return reply(toolCall('t1', 'open_tab', { url: target }));
+        if (tools.length === 1) return reply(toolCall('t2', 'open_tab', { url: target }));
+        return reply({ choices: [{ message: { role: 'assistant', content: 'The redirected tab was opened.', tool_calls: [] } }] });
+      }
+
+      if (/weather tomorrow/i.test(prompt)) {
+        return reply({ choices: [{ message: { role: 'assistant', content: 'It will be sunny tomorrow.', tool_calls: [] } }] });
+      }
+
       const scripted = [
         { prompt: /submit the form/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
         { prompt: /retry submit/i, click: /(c\d+): button submit Submit order/, label: 'submit' },
@@ -329,6 +341,19 @@ function startMock(port = 0) {
           }],
         });
       }
+      if (/read the page title/i.test(prompt)) {
+        if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
+        return reply({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'The page title was read. The fixture home page is open in the browser. This is a longer spoken reply so there is plenty of time to interrupt it. Thank you for listening to the test.',
+              tool_calls: [],
+            },
+          }],
+        });
+      }
+
       if (tools.length === 0) return reply(toolCall('t1', 'read_page', {}));
       return reply({ choices: [{ message: { role: 'assistant', content: 'The page title was read.', tool_calls: [] } }] });
     }

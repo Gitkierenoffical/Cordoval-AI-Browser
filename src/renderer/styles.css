@@ -569,7 +569,8 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
 
 .steps {
   flex: 1;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   margin: 8px 0;
   padding: 0;
   list-style: none;
@@ -578,6 +579,9 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
   position: relative;
   padding: 8px 8px 8px 28px;
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .steps li::before {
   content: "";
@@ -601,7 +605,7 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
 .steps li ul, .steps li ol { margin: 4px 0 4px 1.4em; padding: 0; }
 .steps li ol { list-style-type: decimal; }
 .steps li ul { list-style-type: disc; }
-.steps li li { display: list-item; padding: 2px 0; font-weight: 400; background: transparent; }
+.steps li li { display: list-item; padding: 2px 0; font-weight: 400; background: transparent; overflow-wrap: anywhere; }
 .steps li li::before { display: none; }
 .steps li code { font-family: ui-monospace, monospace; font-size: 0.92em; }
 
@@ -636,7 +640,8 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
   right: 16px;
   top: 158px;
   bottom: 12px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   border-radius: 24px;
   z-index: 5;
@@ -651,9 +656,11 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
 .panel-list-item {
   margin: 0;
   padding: 0;
+  min-width: 0;
 }
 .panel-item-btn {
   width: 100%;
+  min-width: 0;
   display: grid;
   gap: 3px;
   text-align: left;
@@ -677,6 +684,50 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.job-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--edge);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow);
+}
+.job-item .panel-item-title,
+.job-item .panel-item-url {
+  display: block;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.job-item .panel-item-title {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--edge);
+}
+.job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.job-status {
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  color: var(--text);
+}
+.job-status-done { color: #116b4b; }
+.job-status-error { color: var(--danger); }
+.job-cost {
+  color: var(--muted);
+  font-size: 13px;
+}
+html[data-theme="dark"] .job-status-done { color: #9af0d2; }
 .panel-empty {
   color: var(--muted);
   margin: 0;
@@ -684,6 +735,9 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
 }
 .settings-shell { max-width: 760px; margin: 0 auto; padding: 12px 16px 20px; }
 .settings-shell h2 { margin: 8px 0 14px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
+.panel-head h2 { margin: 8px 0; }
+.panel-close { border-radius: 999px; border: 1px solid var(--edge); background: var(--glass-strong); padding: 8px 14px; }
 .settings-section {
   margin: 0 0 14px;
   padding: 14px 16px;
@@ -703,6 +757,10 @@ html[data-theme="dark"] .mic-flag { color: #9af0d2; background: rgba(154, 240, 2
   border-radius: 12px;
   border: 1px solid var(--edge);
   background: rgba(255, 255, 255, 0.55);
+}
+.field select, .settings-section select {
+  padding-right: 32px;
+  text-overflow: ellipsis;
 }
 html[data-theme="dark"] .field input,
 html[data-theme="dark"] .field select,
