@@ -1,6 +1,6 @@
 appId: uk.co.cordoval.aibrowser
 productName: Cordoval AI Browser
-copyright: Copyright (c) 2026 Cordoval
+copyright: Copyright (c) 2026 Kieren Day (Cordoval)
 directories:
   output: release
 files:
